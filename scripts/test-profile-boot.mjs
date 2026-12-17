@@ -38,7 +38,7 @@ async function waitForOnebotCatalog(tools, systemPrompt, expectedVisible, timeou
   const deadline = Date.now() + timeoutMs;
   let latest = { registered: false, visible: false };
   while (Date.now() < deadline) {
-    const registryNames = tools.schemas().map((tool) => tool.name);
+    const registryNames = tools.getAll().map((tool) => tool.name);
     const assembly = await systemPrompt.assemble();
     const modelNames = assembly.tools.map((tool) => tool.name);
     latest = {
@@ -198,7 +198,7 @@ try {
       ? process.env.LLM_SEARCH_BASE_URL || process.env.LLM_API_BASE_URL
       : 'https://api.deepseek.com/anthropic/v1');
   assert.equal(ctx.fiber.state, 2, 'Cordis root did not reach the running state');
-  assert.ok(tools && typeof tools.schemas === 'function', 'tools service is missing');
+  assert.ok(tools && typeof tools.getAll === 'function', 'tools service is missing');
   assert.ok(agentDefaultModel && typeof agentDefaultModel.currentSelection === 'function', 'agent default model service is missing');
   assert.ok(systemPrompt && typeof systemPrompt.assemble === 'function', 'systemPrompt service is missing');
   assert.ok(userQuestions, 'userQuestions service is missing from the running profile');
@@ -268,7 +268,7 @@ try {
   assert.equal(searchOptions.apiKey, undefined, 'persisted literal search keys must be cleared');
   assert.equal(searchOptions.model, expectedSearchModel, 'native search model did not resolve independently from the chat model');
   assert.equal(searchOptions.baseURL, expectedSearchBaseUrl, 'native search endpoint did not resolve from deployment configuration');
-  assert.equal(typeof searchOptions.resolveApiKey, 'function', 'native search must resolve its credential at request time');
+  assert.equal(typeof searchOptions.authorize, 'function', 'native search must resolve its credential at request time');
   if (expectedSearchApiKey) {
     assert.equal(searchRequests.length, 1, 'failed search request must not retry with another credential');
     assert.equal(searchRequests[0].body.model, expectedSearchModel, 'actual search request used the wrong model');
@@ -317,7 +317,7 @@ try {
     if (secret) assert.ok(!logText.includes(secret), 'image route credentials and endpoint must not appear in logs');
   }
 
-  const registryNames = tools.schemas().map((tool) => tool.name).sort();
+  const registryNames = tools.getAll().map((tool) => tool.name).sort();
   const assembly = await systemPrompt.assemble();
   const modelNames = assembly.tools.map((tool) => tool.name).sort();
   const capabilityContext = assembly.contexts.filter((entry) => entry.name === 'qqbot:capabilities');

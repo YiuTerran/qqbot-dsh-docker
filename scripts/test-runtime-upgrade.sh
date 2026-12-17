@@ -9,7 +9,7 @@ container=''
 volumes=()
 cleanup() {
     if [ -n "$container" ]; then docker rm -f "$container" >/dev/null 2>&1 || true; fi
-    for volume in "${volumes[@]}"; do docker volume rm "$volume" >/dev/null 2>&1 || true; done
+    for volume in ${volumes[@]+"${volumes[@]}"}; do docker volume rm "$volume" >/dev/null 2>&1 || true; done
     rm -rf "$temporary"
 }
 trap cleanup EXIT
@@ -40,7 +40,7 @@ docker run --rm --network none --entrypoint sh --volume "${volumes[0]}:/data" --
     "$legacy_image" -ec 'cp -a /opt/dsh-seed/. /data/; touch /data/.initialized; printf "custom persona\n" > /data/AGENTS.md; cp -a /data/. /snapshot/'
 docker run --rm --network none --volume "${volumes[0]}:/data" --env QQBOT_APPID=fixture --env QQBOT_SECRET=fixture \
     --env DEEPSEEK_API_KEY=fixture "$image" node -e \
-    'const fs=require("fs"); if(require("/data/profiles/qqbot/node_modules/@tencent-connect/dsh-qqbot/package.json").version!=="0.5.5")throw Error("upgrade failed"); if(fs.readFileSync("/data/AGENTS.md","utf8")!=="custom persona\n")throw Error("persona overwritten")'
+    'const fs=require("fs"); if(require("/data/profiles/qqbot/node_modules/@tencent-connect/dsh-qqbot/package.json").version!=="0.5.6")throw Error("upgrade failed"); if(fs.readFileSync("/data/AGENTS.md","utf8")!=="custom persona\n")throw Error("persona overwritten")'
 docker run --rm --network none --entrypoint sh --volume "${volumes[1]}:/snapshot:ro" --volume "${volumes[2]}:/data" \
     "$legacy_image" -ec 'cp -a /snapshot/. /data/'
 docker run --rm --network none --volume "${volumes[2]}:/data" --env QQBOT_APPID=fixture --env QQBOT_SECRET=fixture \

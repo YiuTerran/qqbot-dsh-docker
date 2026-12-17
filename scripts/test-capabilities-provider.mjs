@@ -7,13 +7,14 @@ import { beginOnebotTurn, endOnebotTurn, renderOnebotRequestMetadata } from '/op
 const runtimeRoot = '/usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai';
 const { Context } = await import(`${runtimeRoot}/cordis/lib/index.js`);
 const { createUserMessage, LlmAdapter } = await import(`${runtimeRoot}/dsh-llm/lib/index.js`);
+const { ToolStep } = await import(`${runtimeRoot}/dsh-tools/lib/pipeline.js`);
 
 for (const toolUpdate of [undefined, 'addition-only', 'in-history']) test(`actual provider requests retain capability/tool alignment with ${toolUpdate ?? 'ordinary'} updates`, async (t) => {
     const ctx = new Context();
     t.after(() => ctx.fiber.dispose());
-    for (const name of ['dsh-session-projection', 'dsh-session', 'dsh-agent', 'dsh-system-prompt', 'dsh-llm', 'dsh-tools', 'dsh-tool-executor-native', 'dsh-agent-loop', 'dsh-web']) {
+    for (const name of ['dsh-session-data-persisted', 'dsh-session-store', 'dsh-session-projection', 'dsh-agent', 'dsh-system-prompt', 'dsh-llm', 'dsh-tools', 'dsh-tool-registry-native', 'dsh-agent-loop', 'dsh-web']) {
         const loaded = await import(`${runtimeRoot}/${name}/lib/index.js`);
-        const config = name === 'dsh-agent-loop' ? { agents: [] } : name === 'dsh-web' ? { fetchProvider: 'qqbot-pages' } : {};
+        const config = name === 'dsh-web' ? { fetchProvider: 'qqbot-pages' } : {};
         await ctx.plugin(loaded.default ?? loaded, config);
     }
     let capabilities;
@@ -79,9 +80,9 @@ for (const toolUpdate of [undefined, 'addition-only', 'in-history']) test(`actua
 test('native admission rejects global, scoped and provider-only tools and preserves revocation', async t => {
     const ctx = new Context();
     t.after(() => ctx.fiber.dispose());
-    for (const name of ['dsh-session-projection', 'dsh-session', 'dsh-agent', 'dsh-system-prompt', 'dsh-llm', 'dsh-tools', 'dsh-tool-executor-native', 'dsh-agent-loop', 'dsh-web']) {
+    for (const name of ['dsh-session-data-persisted', 'dsh-session-store', 'dsh-session-projection', 'dsh-agent', 'dsh-system-prompt', 'dsh-llm', 'dsh-tools', 'dsh-tool-registry-native', 'dsh-agent-loop', 'dsh-web']) {
         const loaded = await import(`${runtimeRoot}/${name}/lib/index.js`);
-        await ctx.plugin(loaded.default ?? loaded, name === 'dsh-agent-loop' ? { agents: [] } : {});
+        await ctx.plugin(loaded.default ?? loaded, {});
     }
     let capabilities;
     await ctx.plugin({ inject: ['tools', 'web', 'systemPrompt'], apply(child) { capabilities = installChatPolicy(child); } });
@@ -111,18 +112,18 @@ test('native admission rejects global, scoped and provider-only tools and preser
         return assembly;
     });
     const signal = new AbortController().signal;
-    const selection = await ctx.tools.resolve({ agent, modelSelection: { provider: 'fixture', model: 'fixture' }, signal });
-    const assembly = await ctx.systemPrompt.assemble({ agent, scope: agent, toolSet: selection });
+    const selection = ToolStep.capture(ctx.tools, agent);
+    const assembly = await ctx.systemPrompt.assemble({ agent, scope: agent, toolStep: selection });
     assert.deepEqual(assembly.tools.map(tool => tool.name).sort(), ['qqbot_read_document', 'web_search']);
     assert.equal(assembly.tools.find(tool => tool.name === 'web_search').description, 'same description',
         'provider duplicate cannot replace the admitted native schema');
     const snapshot = JSON.parse(assembly.contexts.find(item => item.name === 'qqbot:capabilities').text.split('\n').at(-1));
     assert.equal(snapshot.capabilities.image_generation.toolAvailable, false,
         'state changes during awaited assembly cannot expand the accepted tool set');
-    assert.deepEqual([...selection.view(agent).keys()].sort(), ['qqbot_read_document', 'web_search']);
-    assert.equal(selection.view({}).size, 0, 'another scope cannot reuse this admission');
+    assert.deepEqual(selection.declarations.map(tool => tool.name).sort(), ['qqbot_read_document', 'web_search']);
+    assert.equal(selection.agent, agent, 'a captured step belongs to its exact agent');
     ctx.on('tools/pre-execute', () => ({ kind: 'allow' }), { prepend: true });
-    const execute = (name, toolSet) => ctx.tools.execute({ agent, toolSet, signal,
+    const execute = (name, toolStep) => ctx.tools.execute({ agent, toolStep, signal,
         calls: [{ type: 'tool-call', id: name, name, arguments: {} }] });
     for (const name of ['unknown-global', 'unknown-scoped', 'provider-only']) {
         assert.equal((await execute(name, selection)).results[0].result.isError, true);
@@ -130,9 +131,7 @@ test('native admission rejects global, scoped and provider-only tools and preser
     }
     removeAllowed();
     ctx.tools.register(definition('web_search'));
-    assert.equal(selection.view(agent).has('web_search'), false, 'same-name replacement cannot inherit admission');
+    assert.equal(selection.declarations.some(tool => tool.name === 'web_search'), true, 'the old step still names the old definition');
     assert.equal((await execute('web_search', selection)).results[0].result.isError, true);
-    selection.dispose();
-    assert.equal(selection.view(agent).size, 0);
     assert.equal(executed, 0);
 });

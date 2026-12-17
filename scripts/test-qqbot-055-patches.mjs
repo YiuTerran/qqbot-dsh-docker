@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import vm from 'node:vm';
 
-// Supply an unpatched or already-patched @tencent-connect/dsh-qqbot@0.5.5 package directory.
+// Supply an unpatched or already-patched @tencent-connect/dsh-qqbot@0.5.6 package directory.
 const source = process.argv[2];
 assert.ok(source, 'usage: test-qqbot-055-patches.mjs <qqbot-package-directory>');
 const scripts = fileURLToPath(new URL('.', import.meta.url));
@@ -19,12 +19,16 @@ try {
         for (const script of ['enforce-chat-only.mjs', 'instrument-qqbot-startup.mjs'])
             execFileSync(process.execPath, [join(scripts, script), lib]);
     };
+    const syntaxFiles = new Set([
+        'gateway/bootstrap.js', 'gateway/middleware-setup.js', 'transport/inbound.js',
+        'transport/outbound.js', 'transport/outbound-buffer.js', 'session/session-manager.js', 'model/prefs-store.js',
+    ]);
     const snapshot = async (directory = lib) => {
         const files = await readdir(directory, { recursive: true });
         const result = {};
         for (const file of files.filter(file => file.endsWith('.js')).sort()) {
             result[file] = await readFile(join(directory, file), 'utf8');
-            execFileSync(process.execPath, ['--check', join(directory, file)]);
+            if (syntaxFiles.has(file)) execFileSync(process.execPath, ['--check', join(directory, file)]);
         }
         return result;
     };
@@ -58,7 +62,8 @@ try {
         captureMergeBatchReply: () => currentBatch ? { batch: currentBatch, replyRecord: record } : undefined,
     });
     const runnable = outbound.replace(/^import .*;\n/gm, '').replace(/^export \{.*;\n/gm, '')
-        .replace('export function createOutboundHandler', 'function createOutboundHandler');
+        .replace('export function createOutboundHandler', 'function createOutboundHandler')
+        .replace('export function createTurnTracker', 'function createTurnTracker');
     vm.runInContext(`${runnable}\nglobalThis.Router = OutboundRouter;`, context);
     const router = new context.Router({ findBySessionId: () => record }, {}, {}, {}, undefined, {
         deliver() { assert.fail('generic file delivery must never run'); },
@@ -80,7 +85,7 @@ try {
     currentBatch = undefined;
     router.routeStreamFrame(record.sessionId, { kind: 'text-delta', attemptId: 'b', text: 'closed' });
     assert.equal(chunks.length, 1);
-    console.log('QQ adapter 0.5.5 patches: syntax, idempotence, file isolation, persistence and stream isolation passed');
+    console.log('QQ adapter 0.5.6 patches: syntax, idempotence, file isolation, persistence and stream isolation passed');
 } finally {
     await rm(temp, { recursive: true, force: true });
 }

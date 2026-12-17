@@ -595,48 +595,33 @@ export function installChatPolicy(ctx) {
         });
         return { visibleTools, snapshot };
     };
-    // DSH 0.2.2 makes tool declarations provider-owned: the presentation
-    // waterfall cannot filter them. Narrow the actual step admission instead.
-    // Keep the upstream set's scope, registration identity and disposal checks.
-    const originalResolve = tools.resolve;
-    const stepSelections = new WeakMap();
-    tools.resolve = async function (context) {
-        const source = await originalResolve.call(this, context);
-        try {
-            const { visibleTools } = snapshotFor([...source.view(context.agent).values()], context);
-            const names = new Set(visibleTools.map(tool => tool.name));
-            const selection = Object.freeze({
-                dispose: () => source.dispose(),
-                view: scope => new Map([...source.view(scope)].filter(([name]) => names.has(name))),
-            });
-            stepSelections.set(selection, { names, source });
-            return selection;
-        } catch (error) {
-            source.dispose();
-            throw error;
-        }
+    // DSH 0.3 captures a model step from tools.getAll(agent). Filter both the
+    // execution admission (getAll/get) and the declared model tools (assemble).
+    const originalGetAll = tools.getAll;
+    const originalGet = tools.get;
+    tools.getAll = function (scope) {
+        const entries = originalGetAll.call(this, scope);
+        if (scope === undefined) return entries;
+        const { visibleTools } = snapshotFor(entries, { agent: scope });
+        const names = new Set(visibleTools.map(tool => tool.name));
+        return entries.filter(tool => names.has(tool.name));
+    };
+    tools.get = function (name, scope) {
+        const entry = originalGet.call(this, name, scope);
+        if (entry === undefined || scope === undefined) return entry;
+        const { visibleTools } = snapshotFor([entry], { agent: scope });
+        return visibleTools.some(tool => tool.name === name) ? entry : undefined;
     };
     const systemPrompt = ctx.systemPrompt;
     const originalAssemble = systemPrompt.assemble;
     systemPrompt.assemble = async function (context = {}) {
         const assembly = await originalAssemble.call(this, context);
-        const step = stepSelections.get(context.toolSet);
-        // Keep registration facts for accurate restriction reasons, while only
-        // reporting names actually projected by the admitted native executor.
-        const nativeSchemas = tools.schemas(context.scope ?? context.agent, context.toolSet);
-        const nativeByName = new Map(nativeSchemas.map(tool => [tool.name, tool]));
-        const projectedNames = new Set(assembly.tools.map(tool => tool.name)
-            .filter(name => nativeByName.has(name) && (!step || step.names.has(name))));
-        const candidates = step ? [...step.source.view(context.agent).values()] : nativeSchemas;
-        const { visibleTools, snapshot } = snapshotFor(candidates, context, projectedNames);
-        // A state change while assembly awaited may revoke, never expand, the
-        // step's admission. Extra provider/preset schemas remain fail-closed.
-        const admitted = step?.names;
-        if (admitted) {
-            const visibleNames = new Set(visibleTools.map(tool => tool.name));
-            for (const name of admitted) if (!visibleNames.has(name)) admitted.delete(name);
-        }
         const agent = context.agent;
+        const step = context.toolStep;
+        const stepNames = step ? new Set(step.declarations.map(tool => tool.name)) : undefined;
+        const nativeSchemas = tools.getAll(agent).filter(tool => !stepNames || stepNames.has(tool.name));
+        const nativeByName = new Map(nativeSchemas.map(tool => [tool.name, tool]));
+        const { visibleTools, snapshot } = snapshotFor(nativeSchemas, context);
         const runtimeContext = capabilityRuntimeContext(snapshot);
         if (agent) acceptedCapabilities.set(agent, runtimeContext.text);
         else acceptedDeploymentCapabilities = runtimeContext.text;
@@ -645,12 +630,21 @@ export function installChatPolicy(ctx) {
         // or replace its schema, even by copying an allowlisted tool's name.
         const finalTools = [...new Set(assembly.tools.map(tool => tool.name))]
             .filter(name => visibleNames.has(name) && nativeByName.has(name))
-            .map(name => nativeByName.get(name));
+            .map(name => {
+                const tool = nativeByName.get(name);
+                return {
+                    name: tool.name,
+                    description: tool.description,
+                    parameters: structuredClone(tool.parameters),
+                    ...(tool.deferLoading === true ? { deferLoading: true } : {}),
+                };
+            });
         return { ...assembly, tools: finalTools,
             contexts: [...assembly.contexts.filter((item) => item.name !== 'qqbot:capabilities'), runtimeContext] };
     };
     ctx.on('dispose', () => {
-        tools.resolve = originalResolve;
+        tools.getAll = originalGetAll;
+        tools.get = originalGet;
         systemPrompt.assemble = originalAssemble;
     });
     console.log('[im-qqbot] chat-only policy installed; turn-scoped images, web search, and bounded plain-text reading');

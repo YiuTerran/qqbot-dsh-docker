@@ -1,9 +1,5 @@
 # This final launcher overlay deliberately owns the QQ transport safety policy.
 # AGENTS.md remains freely replaceable; it must not be the only safety boundary.
-- id: agent-loop
-  config:
-    # No declarative agents may auto-start in the chat-only profile.
-    agents: []
 - id: agent-default-model
   config:
     # Key presence selects the default route; stale provider fields do not.
@@ -14,14 +10,10 @@
     # Keep the built-in official route on its first-party endpoint even when
     # stale persisted or ambient endpoint overrides exist.
     baseURL: https://api.deepseek.com/anthropic
-- id: tools
-  config:
-    # Clear the pre-0.2.2 selection even if a persisted profile still sets it.
-    mode: null
-# DSH 0.2.2 selects execution through a separately mounted executor.
-- id: tool-executor-native
+# DSH 0.3 selects tool registration through native/PTC registries.
+- id: tool-registry-native
   disabled: false
-- id: tool-executor-ptc
+- id: tool-registry-ptc
   disabled: true
 # Remove coding-agent capabilities and their model-facing guidance. The runtime
 # guard also denies unknown/preset/plugin tools, so this isn't a denylist alone.
@@ -45,6 +37,14 @@
   disabled: true
 - id: tool-workflow
   disabled: true
+- id: agent-team
+  disabled: true
+- id: tool-agent-team
+  disabled: true
+- id: subagent-spawn-in-process
+  disabled: true
+- id: subagent-fork-in-process
+  disabled: true
 - id: ptc-runtime
   disabled: true
 - id: workflow-ptc
@@ -66,7 +66,9 @@
   disabled: true
 - id: web-deepseek-api
   disabled: true
-- id: tool-working-directory
+- id: working-directory
+  disabled: true
+- id: working-directory-context
   disabled: true
 - id: user-questions
   disabled: false
@@ -107,8 +109,16 @@
     appSecret: __FROM_ENV__
     cwd: /workspace
     requireMention: true
-    # Only dedicated, scoped tools may send files; never auto-deliver model paths.
-    sendPresentedFiles: false
+    # Preserve the previous restricted command behavior and never push non-QQ
+    # turns (desktop, scheduled, injected) into a QQ conversation.
+    access:
+      c2cMode: open
+      c2cAllow: []
+      groupMode: open
+      groupAllow: []
+      commandMode: allowlist
+    proactiveDelivery:
+      externalTurns: off
     directPrompt: >-
       This is a chat-only bot. Never execute shell commands, code, general file
       operations, general file generation or sending, general downloads, or background tasks.
@@ -431,5 +441,7 @@
       maxTokens: 16384
       timeoutMs: 120000
     sendFile:
+      # Only dedicated, scoped tools may send files; never auto-deliver model paths.
+      sendPresentedFiles: false
       restrictPaths: true
       extraRoots: []

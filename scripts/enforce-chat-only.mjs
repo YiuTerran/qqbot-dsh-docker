@@ -4,7 +4,7 @@ import { join } from 'node:path';
 const root = process.argv[2];
 if (!root) throw new Error('usage: enforce-chat-only.mjs <dsh-qqbot-lib-directory>');
 const manifest = JSON.parse(await readFile(join(root, '..', 'package.json'), 'utf8'));
-if (manifest.version !== '0.5.5') throw new Error('Chat-only patches require dsh-qqbot 0.5.5; refusing an unverified adapter.');
+if (manifest.version !== '0.5.6') throw new Error('Chat-only patches require dsh-qqbot 0.5.6; refusing an unverified adapter.');
 const policy = '/opt/qqbot-defaults/qqbot-chat-policy.mjs';
 const historySnapshotPolicy = '/opt/qqbot-defaults/qqbot-history-snapshot.mjs';
 const pendingImagesPolicy = '/opt/qqbot-defaults/qqbot-pending-images.mjs';
@@ -39,6 +39,13 @@ function replaceOne(content, needle, replacement, file) {
 // Check every source before writing. Repeat runs are idempotent for persistent
 // volumes. A layout mismatch stops startup instead of silently losing policy.
 const updates = new Map();
+// 0.5.6 moved delivery target tracking into TurnTracker and rewrote outbound
+// around it. This chat-only profile disables proactive turns and auto-file
+// delivery, so keep the audited 0.5.5 outbound router and buffer as the base
+// for the policy patches below.
+const vendorRoot = new URL('./vendor/qqbot-055/', import.meta.url);
+updates.set(join(root, 'transport/outbound.js'), await readFile(new URL('transport/outbound.js', vendorRoot), 'utf8'));
+updates.set(join(root, 'transport/outbound-buffer.js'), await readFile(new URL('transport/outbound-buffer.js', vendorRoot), 'utf8'));
 async function patch(file, marker, transform) {
     const filename = join(root, file);
     const content = updates.get(filename) ?? await readFile(filename, 'utf8');
@@ -47,9 +54,9 @@ async function patch(file, marker, transform) {
 
 await patch('gateway/bootstrap.js', `import { installChatPolicy } from '${policy}';`, (content, file) => {
     content = `import { installChatPolicy } from '${policy}';\n${content}`;
-    content = replaceOne(content, 'export async function bootstrapGateway(ctx, agents, config, logger) {',
-        'export async function bootstrapGateway(ctx, agents, config, logger) {\n    installChatPolicy(ctx);', file);
-    return replaceOne(content, '    registerSendFileTool(ctx, mediaSender, manager, config, logger);',
+    content = replaceOne(content, 'connection) {\n    const manager = new SessionManager',
+        'connection) {\n    installChatPolicy(ctx);\n    const manager = new SessionManager', file);
+    return replaceOne(content, '    registerSendFileTool(ctx, mediaSender, manager, config, logger, turnTracker);',
         '    // Chat-only deployment: file sending is not registered.', file);
 });
 
@@ -61,8 +68,8 @@ await patch('gateway/bootstrap.js', '// Chat-only disable automatic presented fi
         '    const deliverablesDeliverer = new DeliverablesDeliverer(sender, mediaSender, config, logger);',
         '    // Chat-only disable automatic presented files v1.', file);
     return replaceOne(content,
-        '    const outbound = createOutboundHandler(manager, sender, config, logger, toolsRegistry, deliverablesDeliverer);',
-        '    const outbound = createOutboundHandler(manager, sender, config, logger, toolsRegistry);', file);
+        '    const outbound = createOutboundHandler(manager, sender, config, logger, toolsRegistry, deliverablesDeliverer, turnTracker);',
+        '    const outbound = createOutboundHandler(manager, sender, config, logger, toolsRegistry, undefined, turnTracker);', file);
 });
 
 await patch('gateway/bootstrap.js', '// Chat-only generation tools v1.', (content, file) => {
@@ -296,7 +303,7 @@ await patch('gateway/bootstrap.js', '// Chat-only controlled QQ questions v1.', 
     if (content.includes(upstreamImport)) content = replaceOne(content, upstreamImport, importLine, file);
     else if (!content.includes(importLine)) throw new Error(`Chat-only patch: upstream question channel import is unrecognized in ${file}`);
     const oldChannel = [
-        '    const questionChannel = new QuestionChannel(manager, sender, config, logger);',
+        '    const questionChannel = new QuestionChannel(manager, sender, config, logger, turnTracker);',
         '    manager.questionChannel = questionChannel;',
         '    questionChannel.install(ctx);',
     ].join('\n');
@@ -313,8 +320,10 @@ await patch('gateway/bootstrap.js', '// Chat-only controlled QQ questions v1.', 
         || !content.includes('registerQuestionTool(ctx, questionChannel);')) {
         throw new Error(`Chat-only patch: question channel bootstrap layout is unrecognized in ${file}`);
     }
-    content = replaceOne(content, '            await manager.disposeAll();',
-        '            await manager.disposeAll();\n            manager.questionChannel?.uninstall();', file);
+    if (!content.includes('            questionChannel.uninstall();')) {
+        content = replaceOne(content, '            await manager.disposeAll();',
+            '            await manager.disposeAll();\n            manager.questionChannel?.uninstall();', file);
+    }
     return content;
 });
 
@@ -362,107 +371,146 @@ await patch('transport/reply-target.js', '// Chat-only question event reply cred
     return content;
 });
 
-await patch('gateway/middleware-setup.js', '// Chat-only serialized merge guard v1.', (content, file) => {
-    const helperImport = `import { createMergeConcurrencyGuard, sendMergeQueueFullNotice } from '${concurrencyPolicy}';`;
-    if (!content.includes(helperImport)) content = `${helperImport}\n${content}`;
-    content = replaceOne(content, ', concurrencyGuard, typingIndicator,', ', typingIndicator,', file);
-    const original = [
-        '    bot.use(concurrencyGuard({',
-        "        strategy: 'merge',",
-        '        maxQueue: config.maxQueue,',
-        '        maxProcessingMs: config.processingTimeoutMs,',
+const middlewareSetupPath = join(root, 'gateway/middleware-setup.js');
+await patch('gateway/middleware-setup.js', '__always_regenerate_qqbot_middleware_chain__', () => {
+    return [
+        "import { createImageSourceMiddleware } from '" + '/opt/qqbot-defaults/qqbot-image-sources.mjs' + "';",
+        "import { normalizeOwnMentionText } from '" + mentionTextPolicy + "';",
+        "import { createPendingImageCaptureMiddleware, createPendingImagePromptMiddleware, createPendingImageNewCommandCleanup } from '" + pendingImagesPolicy + "';",
+        "import { createHistorySnapshotBuffer } from '" + historySnapshotPolicy + "';",
+        "import { createScopedQuoteRef } from '" + policy + "';",
+        "import { createOnebotLogCaptureMiddleware } from '" + onebotLogPolicy + "';",
+        "import { createMergeConcurrencyGuard, sendMergeQueueFullNotice, sendMergeThinkingNotice } from '" + concurrencyPolicy + "';",
+        "import { errorHandler, messageFilter, accessPolicy, mentionGate, contentSanitizer, rateLimiter, slashCommand, typingIndicator, quoteRef, historyBuffer, envelopeFormatter } from '@tencent-connect/qqbot-nodejs';",
+        'import { buildCommandList } from "../commands/index.js";',
+        'import { attachmentProcessor } from "../middleware/attachment.js";',
+        'import { questionAnswer } from "../middleware/question-answer.js";',
+        'import { getHistoryStore, historyGroupKey } from "../features/history-store.js";',
+        'import { messageSenderName } from "../shared/message-sender-name.js";',
+        'export function setupMiddlewares(bot, config, manager, logger, sender, directRouter, onebotService) {',
+        '    // Chat-only middleware chain v2.',
+        '    bot.use(errorHandler());',
+        '    bot.use(messageFilter({ skipSelfEcho: false }));',
+        '    const mention = mentionGate({ requireMentionInGroup: config.requireMention });',
+        '    const limit = rateLimiter();',
+        '    bot.use(async (ctx, next) => {',
+        '        const service = manager.accountAccess;',
+        '        const content = ctx.message.content',
+        '            .replaceAll(`<@!${config.appId}>`, \'\').replaceAll(`<@${config.appId}>`, \'\').trim();',
+        '        if (!service || !content || content.length > 32 || !service.isActivePairCode(content)) {',
+        '            await next();',
+        '            return;',
+        '        }',
+        '        await mention(ctx, async () => limit(ctx, async () => {',
+        '            try {',
+        '                const result = service.beginClaimFromMessage(ctx.replyTarget.scope, ctx.replyTarget.targetId, content, ctx.message.senderId, messageSenderName(ctx.message));',
+        '                await ctx.bot.sendText(ctx.replyTarget, result.message);',
+        '            }',
+        '            catch (err) {',
+        '                logger.error(`im-qqbot: 认领处理失败: ${err instanceof Error ? err.message : String(err)}`);',
+        '                try {',
+        '                    await ctx.bot.sendText(ctx.replyTarget, \'⚠️ 认领处理失败，请稍后重试。\');',
+        '                }',
+        '                catch { /* reply best-effort */ }',
+        '            }',
+        '            ctx.stop(\'claim-result\');',
+        '        }));',
+        '    });',
+        '    bot.use((ctx, next) => {',
+        '        const access = manager.accountAccess?.currentAccess() ?? config.access;',
+        '        return accessPolicy({',
+        '            c2c: { mode: access.c2cMode, allow: access.c2cAllow },',
+        '            group: { mode: access.groupMode, allow: access.groupAllow },',
+        '            onBlock: (_ctx, reason) => { if (config.debug) logger.debug(\'Access blocked: \' + reason); },',
+        '        })(ctx, next);',
+        '    });',
+        '    // Chat-only OneBot log capture after access policy v1.',
+        '    bot.use(createOnebotLogCaptureMiddleware(onebotService));',
+        '    // Chat-only history snapshot epoch guard v1.',
+        '    bot.use(createHistorySnapshotBuffer(historyBuffer, {',
+        '        limit: config.historyLimit,',
+        '        store: getHistoryStore(),',
+        '        recordOnSkip: true,',
+        '        groupKey: (ctx) => {',
+        '            const gid = ctx.message.groupOpenid;',
+        '            if (ctx.message.kind !== \'group\' || !gid) return undefined;',
+        '            return historyGroupKey(config.appId, gid);',
+        '        },',
         '    }));',
-    ].join('\n');
-    const replacement = [
+        '    // Chat-only quoted attachment cache v2.',
+        '    // Chat-only generation quote capture v1.',
+        '    // Chat-only scoped quote references prevent cross-peer message-key collisions.',
+        '    bot.use(createScopedQuoteRef(quoteRef));',
+        '    // Chat-only deferred image prompts v1.',
+        '    bot.use(createPendingImageCaptureMiddleware({ appId: config.appId }));',
+        '    bot.use(mention);',
+        '    // Chat-only pending image /new cleanup v1.',
+        '    bot.use(createPendingImageNewCommandCleanup({ appId: config.appId }));',
+        '    // Chat-only current-event self mention text normalization v1.',
+        '    bot.use(contentSanitizer({',
+        '        stripBotMention: false,',
+        '        parseFaceTags: true,',
+        '        transform: (content, ctx) => normalizeOwnMentionText(content, ctx.message, config.appId).trim(),',
+        '    }));',
+        '    bot.use(limit);',
+        '    // Chat-only OneBot /new cancellation v1.',
+        '    bot.use(async (ctx, next) => {',
+        '        if (ctx.message.content?.trim() === \'/new\') await directRouter?.cancelConversation(ctx);',
+        '        await next();',
+        '    });',
+        '    const slash = slashCommand({',
+        '        autoHelp: false,',
+        '        commands: buildCommandList({ manager, config, logger }),',
+        '    });',
+        '    bot.use(slash.middleware);',
+        '    // Chat-only OneBot direct router middleware v1.',
+        '    if (directRouter) bot.use(directRouter.middleware);',
+        '    bot.use(async (ctx, next) => {',
+        '        if (ctx.message.content.trim().startsWith(\'/\')) {',
+        '            const service = manager.accountAccess;',
+        '            const error = service ? service.commandAccessError(ctx.message.senderId) : \'斜杠命令服务尚未就绪。\';',
+        '            await ctx.bot.sendText(ctx.replyTarget, error ?? \'未知命令，请发送 /bot-help 查看可用命令。\');',
+        '            ctx.stop(error ? \'slash-command-access-denied\' : \'unknown-command\');',
+        '            return;',
+        '        }',
+        '        await next();',
+        '    });',
+        '    bot.use(questionAnswer(manager));',
+        '    // Chat-only deferred image prompt association v1.',
+        '    bot.use(createPendingImagePromptMiddleware({ appId: config.appId }));',
+        '    // Chat-only reusable image sources v1.',
+        '    bot.use(createImageSourceMiddleware({ appId: config.appId }));',
         '    // Chat-only serialized merge guard v1.',
         '    bot.use(createMergeConcurrencyGuard({',
         '        maxQueue: config.maxQueue ?? 20,',
-        '        maxProcessingMs: config.processingTimeoutMs,',
-        '        onDrop: async (droppedCtx) => {',
-        '            try {',
-        '                await sendMergeQueueFullNotice(sender, droppedCtx);',
-        '            }',
-        '            catch {',
-        "                logger.warn('[concurrency:merge] busy notice failed');",
-        '            }',
-        '        },',
-        '    }));',
-    ].join('\n');
-    if (content.includes(original)) content = replaceOne(content, original, replacement, file);
-    else if (!content.includes('// Chat-only serialized merge guard v1.'))
-        throw new Error(`Chat-only patch: expected pinned merge guard in ${file}`);
-    content = replaceOne(content, 'export function setupMiddlewares(bot, config, manager, logger) {',
-        'export function setupMiddlewares(bot, config, manager, logger, sender) {', file);
-    return content;
-});
-
-await patch('gateway/middleware-setup.js', '// Chat-only idle group thinking notice v1.', (content, file) => {
-    const oldImport = `import { createMergeConcurrencyGuard, sendMergeQueueFullNotice } from '${concurrencyPolicy}';`;
-    const nextImport = `import { createMergeConcurrencyGuard, sendMergeQueueFullNotice, sendMergeThinkingNotice } from '${concurrencyPolicy}';`;
-    if (content.includes('sendMergeThinkingNotice') || content.includes('onStart:')) {
-        throw new Error(`Chat-only patch: partial idle thinking notice in ${file}`);
-    }
-    content = replaceOne(content, oldImport, nextImport, file);
-    return replaceOne(content, [
-        '        maxProcessingMs: config.processingTimeoutMs,',
-        '        onDrop: async (droppedCtx) => {',
-    ].join('\n'), [
         '        maxProcessingMs: config.processingTimeoutMs,',
         '        // Chat-only idle group thinking notice v1.',
         '        onStart: async (startedCtx) => {',
         '            await sendMergeThinkingNotice(sender, startedCtx);',
         '        },',
         '        onDrop: async (droppedCtx) => {',
-    ].join('\n'), file);
+        '            try {',
+        '                await sendMergeQueueFullNotice(sender, droppedCtx);',
+        '            }',
+        '            catch {',
+        '                logger.warn(\'[concurrency:merge] busy notice failed\');',
+        '            }',
+        '        },',
+        '    }));',
+        '    bot.use(typingIndicator());',
+        '    bot.use(attachmentProcessor(config, logger));',
+        '    bot.use(envelopeFormatter({',
+        '        historyLimit: config.historyLimit,',
+        '        includeQuote: true,',
+        '        includeSender: true,',
+        '    }));',
+        '}',
+        '//# sourceMappingURL=middleware-setup.js.map',
+    ].join('\n') + '\n';
 });
+const patchedMiddlewareSetup = updates.get(middlewareSetupPath) ?? await readFile(middlewareSetupPath, 'utf8');
 
-await patch('gateway/middleware-setup.js', '// Chat-only OneBot direct router middleware v1.', (content, file) => {
-    const originalSignature = 'export function setupMiddlewares(bot, config, manager, logger, sender) {';
-    const patchedSignature = 'export function setupMiddlewares(bot, config, manager, logger, sender, directRouter) {';
-    if (!content.includes(patchedSignature)) content = replaceOne(content, originalSignature, patchedSignature, file);
-    const cancelBlock = [
-        '    // Chat-only OneBot /new cancellation v1.',
-        '    bot.use(async (ctx, next) => {',
-        "        if (ctx.message.content?.trim() === '/new') await directRouter?.cancelConversation(ctx);",
-        '        await next();',
-        '    });',
-    ].join('\n');
-    const cancellationAnchor = '    bot.use(rateLimiter());';
-    if (!content.includes('// Chat-only OneBot /new cancellation v1.')) {
-        content = replaceOne(content, cancellationAnchor, `${cancellationAnchor}\n${cancelBlock}`, file);
-    }
-    else if (!content.includes("if (ctx.message.content?.trim() === '/new') await directRouter?.cancelConversation(ctx);")) {
-        throw new Error(`Chat-only patch: native OneBot /new cancellation is partial in ${file}`);
-    }
-    const routerBlock = [
-        '    // Chat-only OneBot direct router middleware v1.',
-        '    if (directRouter) bot.use(directRouter.middleware);',
-    ].join('\n');
-    const slashAnchor = '    bot.use(slash.middleware);';
-    if (!content.includes('// Chat-only OneBot direct router middleware v1.')) {
-        content = replaceOne(content, slashAnchor, `${slashAnchor}\n${routerBlock}`, file);
-    }
-    else if (!content.includes('if (directRouter) bot.use(directRouter.middleware);')) {
-        throw new Error(`Chat-only patch: native OneBot direct router middleware is partial in ${file}`);
-    }
-    return content;
-});
-
-await patch('gateway/middleware-setup.js', '// Chat-only OneBot log capture after access policy v1.', (content, file) => {
-    const importLine = `import { createOnebotLogCaptureMiddleware } from '${onebotLogPolicy}';`;
-    if (!content.includes(importLine)) content = `${importLine}\n${content}`;
-    content = replaceOne(content,
-        'export function setupMiddlewares(bot, config, manager, logger, sender, directRouter) {',
-        'export function setupMiddlewares(bot, config, manager, logger, sender, directRouter, onebotService) {', file);
-    const anchor = '    // 4. 群历史缓冲';
-    const captureBlock = [
-        '    // Chat-only OneBot log capture after access policy v1.',
-        '    bot.use(createOnebotLogCaptureMiddleware(onebotService));',
-    ].join('\n');
-    return replaceOne(content, anchor, `${captureBlock}\n${anchor}`, file);
-});
-
-await patch('middleware/question-answer.js', '// Chat-only controlled QQ question-answer middleware v1.', (content) => {
+await patch('middleware/question-answer.js', '// Chat-only controlled QQ question-answer middleware v1.', () => {
     return [
         '// Chat-only controlled QQ question-answer middleware v1.',
         `export { questionAnswerMiddleware as questionAnswer } from '${questionPolicy}';`,
@@ -470,361 +518,11 @@ await patch('middleware/question-answer.js', '// Chat-only controlled QQ questio
     ].join('\n');
 });
 
-await patch('gateway/middleware-setup.js', `import {createScopedQuoteRef} from '${policy}';`, (content, file) => {
-    const scopedImport = `import {createScopedQuoteRef} from '${policy}';`;
-    content = `${scopedImport}\n${content}`;
-    return replaceOne(content, [
-        '    bot.use(quoteRef({',
-        '        maxSize: 500,',
-        '        preferMsgElements: true,',
-        '    }));',
-    ].join('\n'), [
-        '    // Chat-only scoped quote references prevent cross-peer message-key collisions.',
-        '    bot.use(createScopedQuoteRef(quoteRef));',
-    ].join('\n'), file);
+await patch('transport/inbound.js', '// Chat-only optional inbound inputs v1.', (content, file) => {
+    if (content.includes('// Chat-only optional inbound inputs v1.')) return content;
+    return replaceOne(content, '    inputs.register(String(message.id));',
+        '    // Chat-only optional inbound inputs v1.\n    inputs?.register?.(String(message.id));', file);
 });
-
-await patch('gateway/middleware-setup.js', '// Chat-only generation quote capture v1.', (content, file) => {
-    const quoteBlock = [
-        '    // Chat-only scoped quote references prevent cross-peer message-key collisions.',
-        '    bot.use(createScopedQuoteRef(quoteRef));',
-    ].join('\n');
-    const marker = '// Chat-only generation quote capture v1.';
-    if (content.includes(marker)) return content;
-    if (content.split(quoteBlock).length !== 2) {
-        throw new Error('Chat-only patch: scoped quote middleware is missing or duplicated in ' + file);
-    }
-    const guardMarker = '    // Chat-only serialized merge guard v1.';
-    const answerCall = '    bot.use(questionAnswer(manager));';
-    const guardPosition = content.indexOf(guardMarker);
-    const answerPosition = content.indexOf(answerCall);
-    if (answerPosition < 0 || guardPosition <= answerPosition) {
-        throw new Error('Chat-only patch: quote capture cannot be ordered after question answering and before merge guard in ' + file);
-    }
-    content = replaceOne(content, quoteBlock, '', file);
-    const nextGuardPosition = content.indexOf(guardMarker);
-    return content.slice(0, nextGuardPosition)
-        + '    // Chat-only generation quote capture v1.\n'
-        + quoteBlock + '\n'
-        + content.slice(nextGuardPosition);
-});
-
-await patch('gateway/middleware-setup.js', '// Chat-only quoted attachment cache v2.', (content, file) => {
-    const quoteBlock = [
-        '    // Chat-only generation quote capture v1.',
-        '    // Chat-only scoped quote references prevent cross-peer message-key collisions.',
-        '    bot.use(createScopedQuoteRef(quoteRef));',
-    ].join('\n');
-    content = replaceOne(content, quoteBlock, '', file);
-    const mentionCall = '    bot.use(mentionGate({';
-    return replaceOne(content, mentionCall,
-        '    // Chat-only quoted attachment cache v2.\n' + quoteBlock + '\n' + mentionCall, file);
-});
-
-await patch('gateway/middleware-setup.js', '// Chat-only history snapshot epoch guard v1.', (content, file) => {
-    const newImport = `import { createHistorySnapshotBuffer } from '${historySnapshotPolicy}';`;
-    const oldImport = `import { createGroupHistoryBuffer } from '/opt/qqbot-defaults/qqbot-group-history.mjs';`;
-    const earlierImport = `import { createGroupHistoryBuffer } from '${historySnapshotPolicy}';`;
-    const legacyImport = `import { createDiceCommandMiddleware, createDiceAwareHistoryBuffer } from '${policy}';`;
-    const legacyCommandBlock = [
-        '    // Chat-only dice command middleware v1.',
-        '    bot.use(createDiceCommandMiddleware());',
-        '',
-    ].join('\n');
-    const originalHistory = [
-        '    bot.use(historyBuffer({',
-        '        limit: config.historyLimit,',
-        '        store: getHistoryStore(),',
-        '        recordOnSkip: true,',
-        '        groupKey: (ctx) => {',
-        '            const gid = ctx.message.groupOpenid;',
-        '            if (ctx.message.kind !== \'group\' || !gid)',
-        '                return undefined;',
-        '            return historyGroupKey(config.appId, gid);',
-        '        },',
-        '    }));',
-    ].join('\n');
-    const wrappedHistory = [
-        '    bot.use(createHistorySnapshotBuffer(historyBuffer, {',
-        '        limit: config.historyLimit,',
-        '        store: getHistoryStore(),',
-        '        recordOnSkip: true,',
-        '        groupKey: (ctx) => {',
-        '            const gid = ctx.message.groupOpenid;',
-        '            if (ctx.message.kind !== \'group\' || !gid)',
-        '                return undefined;',
-        '            return historyGroupKey(config.appId, gid);',
-        '        },',
-        '    }));',
-    ].join('\n');
-    // A persistent /data volume may still carry the removed dice middleware and
-    // its named imports. Rewrite those before the gateway can import them.
-    if (content.includes(legacyCommandBlock)) content = replaceOne(content, legacyCommandBlock, '', file);
-    if (content.includes(legacyImport)) content = replaceOne(content, legacyImport, newImport, file);
-    else if (content.includes(oldImport)) {
-        content = replaceOne(content, oldImport, newImport, file);
-        content = content.replaceAll('createGroupHistoryBuffer(historyBuffer, {', 'createHistorySnapshotBuffer(historyBuffer, {');
-    }
-    else if (content.includes(earlierImport)) {
-        content = replaceOne(content, earlierImport, newImport, file);
-        content = content.replaceAll('createGroupHistoryBuffer(historyBuffer, {', 'createHistorySnapshotBuffer(historyBuffer, {');
-    }
-    else if (!content.includes(newImport)) content = `${newImport}\n${content}`;
-    if (content.includes(originalHistory)) content = replaceOne(content, originalHistory, wrappedHistory, file);
-    else if (content.includes('bot.use(createDiceAwareHistoryBuffer(historyBuffer, {')) {
-        content = replaceOne(content, 'bot.use(createDiceAwareHistoryBuffer(historyBuffer, {',
-            'bot.use(createHistorySnapshotBuffer(historyBuffer, {', file);
-        if (content.includes('    }, contentSanitizer));')) {
-            content = replaceOne(content, '    }, contentSanitizer));', '    }));', file);
-        }
-    }
-    else if (!content.includes(wrappedHistory)) {
-        throw new Error(`Chat-only patch: expected the pinned group history middleware in ${file}`);
-    }
-    if (content.includes('// Chat-only group history buffer v1.')) {
-        content = replaceOne(content, '// Chat-only group history buffer v1.', '// Chat-only history snapshot epoch guard v1.', file);
-        content = content.replaceAll('createGroupHistoryBuffer(historyBuffer, {', 'createHistorySnapshotBuffer(historyBuffer, {');
-    }
-    if (!content.includes('// Chat-only history snapshot epoch guard v1.')) {
-        content = replaceOne(content, '    bot.use(createHistorySnapshotBuffer(historyBuffer, {',
-            '    // Chat-only history snapshot epoch guard v1.\n    bot.use(createHistorySnapshotBuffer(historyBuffer, {', file);
-    }
-    return content;
-});
-
-await patch('gateway/middleware-setup.js', '// Chat-only deferred image prompts v1.', (content, file) => {
-    const importLine = `import { createPendingImageCaptureMiddleware, createPendingImagePromptMiddleware, createPendingImageNewCommandCleanup } from '${pendingImagesPolicy}';`;
-    if (!content.includes(importLine)) content = `${importLine}\n${content}`;
-
-    const captureMarker = '    // Chat-only deferred image prompts v1.';
-    const captureCall = '    bot.use(createPendingImageCaptureMiddleware({ appId: config.appId }));';
-    if (!content.includes(captureMarker)) {
-        const quoteCall = '    bot.use(createScopedQuoteRef(quoteRef));';
-        if (!content.includes(quoteCall)) throw new Error(`Chat-only patch: missing scoped quote insertion point in ${file}`);
-        content = replaceOne(content, quoteCall, `${quoteCall}\n${captureMarker}\n${captureCall}`, file);
-    }
-    else if (!content.includes(captureCall)) throw new Error(`Chat-only patch: deferred image capture is partial in ${file}`);
-
-    const mentionBlock = [
-        '    bot.use(mentionGate({',
-        '        requireMentionInGroup: config.requireMention,',
-        '    }));',
-    ].join('\n');
-    const cleanupMarker = '    // Chat-only pending image /new cleanup v1.';
-    const cleanupCall = '    bot.use(createPendingImageNewCommandCleanup({ appId: config.appId }));';
-    if (!content.includes(cleanupMarker)) {
-        if (!content.includes(mentionBlock)) throw new Error(`Chat-only patch: missing mention gate insertion point in ${file}`);
-        content = replaceOne(content, mentionBlock, `${mentionBlock}\n${cleanupMarker}\n${cleanupCall}`, file);
-    }
-    else if (!content.includes(cleanupCall)) throw new Error(`Chat-only patch: pending image cleanup is partial in ${file}`);
-
-    const answerCall = '    bot.use(questionAnswer(manager));';
-    const mergeMarker = '    // Chat-only serialized merge guard v1.';
-    const promptMarker = '    // Chat-only deferred image prompt association v1.';
-    const promptCall = '    bot.use(createPendingImagePromptMiddleware({ appId: config.appId }));';
-    if (!content.includes(promptMarker)) {
-        const answerPosition = content.indexOf(answerCall);
-        const mergePosition = content.indexOf(mergeMarker);
-        if (answerPosition < 0 || mergePosition <= answerPosition) {
-            throw new Error(`Chat-only patch: deferred image prompt must follow question answering and precede the merge guard in ${file}`);
-        }
-        content = content.slice(0, mergePosition) + `${promptMarker}\n${promptCall}\n` + content.slice(mergePosition);
-    }
-    else if (!content.includes(promptCall)) throw new Error(`Chat-only patch: prompt association middleware is partial in ${file}`);
-    return content;
-});
-
-await patch('gateway/middleware-setup.js', '// Chat-only current-event self mention text normalization v1.', (content, file) => {
-    const importLine = `import { normalizeOwnMentionText } from '${mentionTextPolicy}';`;
-    if (content.includes(importLine)) throw new Error(`Chat-only patch: self mention normalization import exists without its marker in ${file}`);
-    const sanitizer = [
-        '    bot.use(contentSanitizer({',
-        '        parseFaceTags: true,',
-        '    }));',
-    ].join('\n');
-    const normalizedSanitizer = [
-        '    // Chat-only current-event self mention text normalization v1.',
-        '    bot.use(contentSanitizer({',
-        '        stripBotMention: false,',
-        '        parseFaceTags: true,',
-        '        transform: (content, ctx) => normalizeOwnMentionText(content, ctx.message, config.appId).trim(),',
-        '    }));',
-    ].join('\n');
-    content = `${importLine}\n${content}`;
-    return replaceOne(content, sanitizer, normalizedSanitizer, file);
-});
-
-const middlewareSetupPath = join(root, 'gateway/middleware-setup.js');
-await patch('gateway/middleware-setup.js', '// Chat-only reusable image sources v1.', (content, file) => {
-    if (!content.includes("import { createImageSourceMiddleware } from '/opt/qqbot-defaults/qqbot-image-sources.mjs';")) content = "import { createImageSourceMiddleware } from '/opt/qqbot-defaults/qqbot-image-sources.mjs';\n" + content;
-    return replaceOne(content, '    bot.use(createPendingImagePromptMiddleware({ appId: config.appId }));',
-        '    bot.use(createPendingImagePromptMiddleware({ appId: config.appId }));\n    // Chat-only reusable image sources v1.\n    bot.use(createImageSourceMiddleware({ appId: config.appId }));', file);
-});
-
-let patchedMiddlewareSetup = updates.get(middlewareSetupPath) ?? await readFile(middlewareSetupPath, 'utf8');
-const historySnapshotMarker = '// Chat-only history snapshot epoch guard v1.';
-const historySnapshotImport = `import { createHistorySnapshotBuffer } from '${historySnapshotPolicy}';`;
-const legacyDiceImport = `import { createDiceCommandMiddleware, createDiceAwareHistoryBuffer } from '${policy}';`;
-const canonicalHistorySnapshot = [
-    '    // Chat-only history snapshot epoch guard v1.',
-    '    bot.use(createHistorySnapshotBuffer(historyBuffer, {',
-    '        limit: config.historyLimit,',
-    '        store: getHistoryStore(),',
-    '        recordOnSkip: true,',
-    '        groupKey: (ctx) => {',
-    '            const gid = ctx.message.groupOpenid;',
-    '            if (ctx.message.kind !== \'group\' || !gid)',
-    '                return undefined;',
-    '            return historyGroupKey(config.appId, gid);',
-    '        },',
-    '    }));',
-].join('\n');
-const deferredCaptureBlock = [
-    '    // Chat-only deferred image prompts v1.',
-    '    bot.use(createPendingImageCaptureMiddleware({ appId: config.appId }));',
-].join('\n');
-const historySnapshotPosition = patchedMiddlewareSetup.indexOf(canonicalHistorySnapshot);
-const deferredCapturePosition = patchedMiddlewareSetup.indexOf(deferredCaptureBlock);
-if (historySnapshotPosition < 0 || deferredCapturePosition < 0) {
-    throw new Error('Chat-only patch: history snapshot or deferred image capture middleware is missing');
-}
-if (historySnapshotPosition < deferredCapturePosition) {
-    patchedMiddlewareSetup = replaceOne(patchedMiddlewareSetup, canonicalHistorySnapshot, '', 'gateway/middleware-setup.js');
-    const captureEnd = patchedMiddlewareSetup.indexOf(deferredCaptureBlock) + deferredCaptureBlock.length;
-    patchedMiddlewareSetup = patchedMiddlewareSetup.slice(0, captureEnd) + '\n' + canonicalHistorySnapshot
-        + patchedMiddlewareSetup.slice(captureEnd);
-    updates.set(middlewareSetupPath, patchedMiddlewareSetup);
-}
-const rateLimitPosition = patchedMiddlewareSetup.indexOf('    bot.use(rateLimiter());');
-const slashPosition = patchedMiddlewareSetup.indexOf('    const slash = slashCommand({');
-const accessPosition = patchedMiddlewareSetup.indexOf('    bot.use(accessPolicy({');
-const mentionPosition = patchedMiddlewareSetup.indexOf('    bot.use(mentionGate({');
-const logCapturePosition = patchedMiddlewareSetup.indexOf('// Chat-only OneBot log capture after access policy v1.');
-const logCaptureCall = 'bot.use(createOnebotLogCaptureMiddleware(onebotService));';
-const sanitizerPosition = patchedMiddlewareSetup.indexOf('    bot.use(contentSanitizer({');
-const ownMentionMarker = '// Chat-only current-event self mention text normalization v1.';
-const ownMentionImport = `import { normalizeOwnMentionText } from '${mentionTextPolicy}';`;
-const ownMentionTransform = 'transform: (content, ctx) => normalizeOwnMentionText(content, ctx.message, config.appId).trim(),';
-const ownMentionStripSetting = 'stripBotMention: false,';
-const canonicalSelfMentionSanitizer = [
-    `    ${ownMentionMarker}`,
-    '    bot.use(contentSanitizer({',
-    '        stripBotMention: false,',
-    '        parseFaceTags: true,',
-    `        ${ownMentionTransform}`,
-    '    }));',
-].join('\n');
-const ownMentionPosition = patchedMiddlewareSetup.indexOf(ownMentionMarker);
-const ownMentionTransformPosition = patchedMiddlewareSetup.indexOf(ownMentionTransform);
-const attachmentPosition = patchedMiddlewareSetup.indexOf('    bot.use(attachmentProcessor(config, logger));');
-const capturePosition = patchedMiddlewareSetup.indexOf('bot.use(createPendingImageCaptureMiddleware({ appId: config.appId }));');
-const promptCleanupPosition = patchedMiddlewareSetup.indexOf('bot.use(createPendingImageNewCommandCleanup({ appId: config.appId }));');
-const promptAssociationPosition = patchedMiddlewareSetup.indexOf('bot.use(createPendingImagePromptMiddleware({ appId: config.appId }));');
-const scopedQuotePosition = patchedMiddlewareSetup.indexOf('bot.use(createScopedQuoteRef(quoteRef));');
-const slashMiddlewarePosition = patchedMiddlewareSetup.indexOf('bot.use(slash.middleware);');
-const onebotCancelMarker = '// Chat-only OneBot /new cancellation v1.';
-const onebotCancelPosition = patchedMiddlewareSetup.indexOf(onebotCancelMarker);
-const onebotCancelCall = "if (ctx.message.content?.trim() === '/new') await directRouter?.cancelConversation(ctx);";
-const onebotDirectMarker = '// Chat-only OneBot direct router middleware v1.';
-const onebotDirectPosition = patchedMiddlewareSetup.indexOf(onebotDirectMarker);
-const onebotDirectCall = 'if (directRouter) bot.use(directRouter.middleware);';
-if (patchedMiddlewareSetup.split(historySnapshotMarker).length !== 2
-    || patchedMiddlewareSetup.split(historySnapshotImport).length !== 2
-    || patchedMiddlewareSetup.split(canonicalHistorySnapshot).length !== 2
-    || patchedMiddlewareSetup.includes(legacyDiceImport)
-    || patchedMiddlewareSetup.includes('createDiceCommandMiddleware')
-    || patchedMiddlewareSetup.includes('createDiceAwareHistoryBuffer')
-    || patchedMiddlewareSetup.includes('createGroupHistoryBuffer')
-    || !patchedMiddlewareSetup.includes('bot.use(createHistorySnapshotBuffer(historyBuffer, {')
-    || patchedMiddlewareSetup.split(ownMentionMarker).length !== 2
-    || patchedMiddlewareSetup.split(ownMentionImport).length !== 2
-    || patchedMiddlewareSetup.split(ownMentionTransform).length !== 2
-    || patchedMiddlewareSetup.split(ownMentionStripSetting).length !== 2
-    || patchedMiddlewareSetup.split(canonicalSelfMentionSanitizer).length !== 2
-    || ownMentionPosition <= mentionPosition || ownMentionPosition >= sanitizerPosition
-    || ownMentionTransformPosition <= sanitizerPosition || ownMentionTransformPosition >= rateLimitPosition
-    || accessPosition < 0 || mentionPosition <= accessPosition || sanitizerPosition <= mentionPosition
-    || rateLimitPosition <= sanitizerPosition
-    || slashPosition <= rateLimitPosition || attachmentPosition <= slashPosition) {
-    throw new Error('Chat-only patch: native history snapshot wrapper is incomplete or outside the guarded chain');
-}
-const mergeGuardImport = `import { createMergeConcurrencyGuard, sendMergeQueueFullNotice, sendMergeThinkingNotice } from '${concurrencyPolicy}';`;
-const oldMergeGuardImport = `import { createMergeConcurrencyGuard, sendMergeQueueFullNotice } from '${concurrencyPolicy}';`;
-const mergeGuardPosition = patchedMiddlewareSetup.indexOf('// Chat-only serialized merge guard v1.');
-const thinkingNoticePosition = patchedMiddlewareSetup.indexOf('// Chat-only idle group thinking notice v1.');
-const onStartPosition = patchedMiddlewareSetup.indexOf('onStart: async (startedCtx) => {');
-const thinkingSendPosition = patchedMiddlewareSetup.indexOf('await sendMergeThinkingNotice(sender, startedCtx);');
-const onDropPosition = patchedMiddlewareSetup.indexOf('onDrop: async (droppedCtx) => {');
-const canonicalMergeGuard = [
-    '    // Chat-only serialized merge guard v1.',
-    '    bot.use(createMergeConcurrencyGuard({',
-    '        maxQueue: config.maxQueue ?? 20,',
-    '        maxProcessingMs: config.processingTimeoutMs,',
-    '        // Chat-only idle group thinking notice v1.',
-    '        onStart: async (startedCtx) => {',
-    '            await sendMergeThinkingNotice(sender, startedCtx);',
-    '        },',
-    '        onDrop: async (droppedCtx) => {',
-    '            try {',
-    '                await sendMergeQueueFullNotice(sender, droppedCtx);',
-    '            }',
-    '            catch {',
-    "                logger.warn('[concurrency:merge] busy notice failed');",
-    '            }',
-    '        },',
-    '    }));',
-].join('\n');
-const mergeGuardEndPosition = patchedMiddlewareSetup.indexOf(canonicalMergeGuard) + canonicalMergeGuard.length;
-const answerPosition = patchedMiddlewareSetup.indexOf('bot.use(questionAnswer(manager));');
-const generationQuotePosition = patchedMiddlewareSetup.indexOf('// Chat-only generation quote capture v1.');
-const scopedQuoteCallPosition = patchedMiddlewareSetup.indexOf('bot.use(createScopedQuoteRef(quoteRef));');
-const historySnapshotCallPosition = patchedMiddlewareSetup.indexOf('bot.use(createHistorySnapshotBuffer(historyBuffer, {');
-const typingPosition = patchedMiddlewareSetup.indexOf('bot.use(typingIndicator());');
-if (patchedMiddlewareSetup.split(mergeGuardImport).length !== 2
-    || patchedMiddlewareSetup.split(oldMergeGuardImport).length !== 1
-    || patchedMiddlewareSetup.split('// Chat-only serialized merge guard v1.').length !== 2
-    || patchedMiddlewareSetup.split('// Chat-only idle group thinking notice v1.').length !== 2
-    || patchedMiddlewareSetup.split('onStart: async (startedCtx) => {').length !== 2
-    || patchedMiddlewareSetup.split('await sendMergeThinkingNotice(sender, startedCtx);').length !== 2
-    || patchedMiddlewareSetup.split(canonicalMergeGuard).length !== 2
-    || !patchedMiddlewareSetup.includes('maxQueue: config.maxQueue ?? 20,')
-    || !patchedMiddlewareSetup.includes('onDrop: async (droppedCtx) => {')
-    || !patchedMiddlewareSetup.includes('await sendMergeQueueFullNotice(sender, droppedCtx);')
-    || accessPosition < 0 || mentionPosition <= accessPosition || rateLimitPosition <= mentionPosition
-    || slashPosition <= rateLimitPosition
-    || generationQuotePosition <= accessPosition || scopedQuoteCallPosition <= generationQuotePosition
-    || mentionPosition <= scopedQuoteCallPosition || answerPosition <= slashPosition || mergeGuardPosition <= answerPosition
-    || capturePosition <= scopedQuotePosition || capturePosition >= mentionPosition
-    || capturePosition >= historySnapshotCallPosition || historySnapshotCallPosition >= mentionPosition
-    || promptCleanupPosition <= mentionPosition || promptCleanupPosition >= slashMiddlewarePosition
-    || promptAssociationPosition <= answerPosition || promptAssociationPosition >= mergeGuardPosition
-    || patchedMiddlewareSetup.split(onebotCancelMarker).length !== 2
-    || patchedMiddlewareSetup.split(onebotCancelCall).length !== 2
-    || patchedMiddlewareSetup.split(onebotDirectMarker).length !== 2
-    || patchedMiddlewareSetup.split(onebotDirectCall).length !== 2
-    || patchedMiddlewareSetup.split(`import { createOnebotLogCaptureMiddleware } from '${onebotLogPolicy}';`).length !== 2
-    || patchedMiddlewareSetup.split('// Chat-only OneBot log capture after access policy v1.').length !== 2
-    || patchedMiddlewareSetup.split(logCaptureCall).length !== 2
-    || !patchedMiddlewareSetup.includes('export function setupMiddlewares(bot, config, manager, logger, sender, directRouter, onebotService) {')
-    || onebotCancelPosition <= rateLimitPosition || onebotCancelPosition >= slashPosition
-    || logCapturePosition <= accessPosition || logCapturePosition >= mentionPosition
-    || onebotDirectPosition <= slashMiddlewarePosition || onebotDirectPosition >= answerPosition
-    || onebotDirectPosition >= mergeGuardPosition || onebotDirectPosition >= attachmentPosition
-    || thinkingNoticePosition <= mergeGuardPosition || onStartPosition <= thinkingNoticePosition
-    || thinkingSendPosition <= onStartPosition || onDropPosition <= thinkingSendPosition
-    || attachmentPosition <= mergeGuardEndPosition || typingPosition <= mergeGuardEndPosition
-    || !patchedMiddlewareSetup.includes('setupMiddlewares(bot, config, manager, logger, sender, directRouter, onebotService)')) {
-    throw new Error('Chat-only patch: serialized merge middleware, overflow notice, or ordering is incomplete');
-}
-if (patchedMiddlewareSetup.split(`import { createPendingImageCaptureMiddleware, createPendingImagePromptMiddleware, createPendingImageNewCommandCleanup } from '${pendingImagesPolicy}';`).length !== 2
-    || patchedMiddlewareSetup.split('// Chat-only deferred image prompts v1.').length !== 2
-    || patchedMiddlewareSetup.split('// Chat-only pending image /new cleanup v1.').length !== 2
-    || patchedMiddlewareSetup.split('// Chat-only deferred image prompt association v1.').length !== 2
-    || patchedMiddlewareSetup.split('// Chat-only generation quote capture v1.').length !== 2
-    || patchedMiddlewareSetup.split('// Chat-only quoted attachment cache v2.').length !== 2
-    || patchedMiddlewareSetup.split('bot.use(createScopedQuoteRef(quoteRef));').length !== 2) {
-    throw new Error('Chat-only patch: generation quote provenance is missing or duplicated');
-}
 
 await patch('index.js', "export const inject = ['agents', 'tools', 'web', 'systemPrompt', 'userQuestions'];", (content, file) => {
     const desired = "export const inject = ['agents', 'tools', 'web', 'systemPrompt', 'userQuestions'];";
@@ -1395,7 +1093,7 @@ await patch('transport/outbound.js', '// Chat-only friendly provider errors v1.'
     ].join('\n');
     const safeToolGate = [
         '        const resultBlocks = raw?.data?.message?.content;',
-        "        const failed = event.error !== undefined || (Array.isArray(resultBlocks) && resultBlocks.some((block) => block?.type === 'tool-result' && block.isError === true));",
+        "        const failed = event.error !== undefined || event.isError === true || (Array.isArray(resultBlocks) && resultBlocks.some((block) => block?.type === 'tool-result' && block.isError === true));",
         '        if (failed) {',
         "            void this.send(record, formatToolFailure(), 'sendToolResultError');",
         '            return;',
@@ -1890,7 +1588,9 @@ await patch('model/prefs-store.js', '// Chat-only persistent model prefs v1.', (
 
     const originalSetter = [
         "    setSessionId(sessionKey, sessionId) {",
+        "        this.unindexSessionId(sessionKey);",
         "        this.sessionIds.set(sessionKey, sessionId);",
+        "        this.sessionKeys.set(sessionId, sessionKey);",
         "        this.deleted.sessionIds.delete(sessionKey);",
         "        this.write();",
         "    }",
@@ -1901,11 +1601,15 @@ await patch('model/prefs-store.js', '// Chat-only persistent model prefs v1.', (
         '        const previous = this.sessionIds.get(sessionKey);',
         '        const wasDeleted = this.deleted.sessionIds.has(sessionKey);',
         '        this.deleted.sessionIds.delete(sessionKey);',
+        '        this.sessionKeys ??= new Map();',
+        '        this.unindexSessionId(sessionKey);',
         '        this.sessionIds.set(sessionKey, sessionId);',
+        '        this.sessionKeys.set(sessionId, sessionKey);',
         '        const written = this.write();',
         '        if (options?.strict && !written) {',
         '            if (wasDeleted) this.deleted.sessionIds.add(sessionKey);',
-        '            if (hadPrevious) this.sessionIds.set(sessionKey, previous);',
+        '            this.sessionKeys.delete(sessionId);',
+        '            if (hadPrevious) { this.sessionIds.set(sessionKey, previous); this.sessionKeys.set(previous, sessionKey); }',
         '            else this.sessionIds.delete(sessionKey);',
         "            throw new Error('Unable to persist automatic session reset.');",
         '        }',
@@ -2032,7 +1736,9 @@ await patch('session/session-manager.js', '// Chat-only strict automatic session
         '        if (!record)',
         '            return;',
         '        this.sessions.delete(key);',
+        '        this.releasePrompt(record.agent);',
         "        record.agent.cancel({ kind: 'user' });",
+        '        // 不登记释放：prefs 已指向新会话，下一条消息不会再碰这条旧句柄',
         '        await record.handle.dispose().catch(() => { });',
         '        this.logger.info(`session removed: key=${key}`);',
         '    }',
@@ -2049,6 +1755,7 @@ await patch('session/session-manager.js', '// Chat-only strict automatic session
         '                || record.sessionId !== recoveryOptions.expectedSessionId) return false;',
         '            this.modelResolver.setSessionId(key, mintSessionId(), { strict: true });',
         '            this.sessions.delete(key);',
+        '            if (this.promptHandles) this.releasePrompt(record.agent);',
         '            try { recoveryOptions.onCommitted?.(record); } catch { }',
         "            try { record.agent.cancel({ kind: 'user' }); } catch { this.logger.warn('automatic session reset cancellation failed'); }",
         "            try { await record.handle.dispose(); } catch { this.logger.warn('automatic session reset disposal failed'); }",
@@ -2059,6 +1766,7 @@ await patch('session/session-manager.js', '// Chat-only strict automatic session
         '        if (!record)',
         '            return;',
         '        this.sessions.delete(key);',
+        '        if (this.promptHandles) this.releasePrompt(record.agent);',
         "        record.agent.cancel({ kind: 'user' });",
         '        await record.handle.dispose().catch(() => { });',
         '        this.logger.info(`session removed: key=${key}`);',
@@ -2596,7 +2304,7 @@ await patch('gateway/bootstrap.js', '// Chat-only capability registry v1.', (con
     content = replaceOne(content, '    const capabilities = installChatPolicy(ctx);',
         "    const capabilities = installChatPolicy(ctx);\n    capabilities.setConfigured('vision', config.vision.enabled ? 'enabled' : 'disabled');\n    capabilities.setConfigured('questions', 'enabled');\n    capabilities.setConfigured('asset_images', 'enabled');", file);
     const manager = '    const manager = new SessionManager(ctx, agents, config, logger);';
-    content = replaceOne(content, manager, `${manager}\n    manager.qqbotCapabilities = capabilities;\n    manager.qqbotCapabilitySnapshot = () => capabilities.getSnapshot({\n        toolSchemas: ctx.get('tools')?.schemas() ?? [],\n        requestContext: { view: 'deployment' },\n    }).snapshot;`, file);
+    content = replaceOne(content, manager, `${manager}\n    manager.qqbotCapabilities = capabilities;\n    manager.qqbotCapabilitySnapshot = () => capabilities.getSnapshot({\n        toolSchemas: ctx.get('tools')?.getAll?.() ?? [],\n        requestContext: { view: 'deployment' },\n    }).snapshot;`, file);
     return replaceOne(content, '    detachOnebotDeliveryObserver = attachOnebotDeliveryObserver(bot, onebotService);',
         '    capabilities.setOnebotProvider(() => onebotService.capabilityState());\n    detachOnebotDeliveryObserver = attachOnebotDeliveryObserver(bot, onebotService);', file);
 });
@@ -2796,7 +2504,7 @@ if (historyGuardPosition > finalInbound.indexOf('const agentBody = assembleAgent
 const finalBootstrap = await finalText('gateway/bootstrap.js');
 assertOnce(finalBootstrap, 'const capabilities = installChatPolicy(ctx);', 'gateway capability registry');
 assertOnce(finalBootstrap, "capabilities.setConfigured('vision', config.vision.enabled ? 'enabled' : 'disabled');", 'vision capability configuration');
-assertOnce(finalBootstrap, "toolSchemas: ctx.get('tools')?.schemas() ?? [],", 'status effective tool schemas');
+assertOnce(finalBootstrap, "toolSchemas: ctx.get('tools')?.getAll?.() ?? [],", 'status effective tool schemas');
 assertOnce(finalBootstrap, "requestContext: { view: 'deployment' },", 'status deployment view');
 assertOnce(finalBootstrap, 'manager.qqbotCapabilities = capabilities;', 'gateway capability admission');
 assertOnce(finalBootstrap, 'manager.qqbotCapabilitySnapshot = () => capabilities.getSnapshot({', 'status capability source');
@@ -2969,7 +2677,7 @@ if (!finalPrefs.includes("this.prefsPath = '/data/qqbot-model-prefs.json';")
     || !finalPrefs.includes('options?.strict && !written')
     || !finalPrefs.includes("throw new Error('Unable to persist automatic session reset.');")
     || !finalPrefs.includes('renameSync(tempPath, this.prefsPath);')
-    || !finalPrefs.includes('if (hadPrevious) this.sessionIds.set(sessionKey, previous);')) {
+    || !finalPrefs.includes('if (hadPrevious) { this.sessionIds.set(sessionKey, previous); this.sessionKeys.set(previous, sessionKey); }')) {
     throw new Error('Chat-only patch: persistent model prefs migration/strict write is incomplete');
 }
 const finalResolver = await finalText('model/model-resolver.js');

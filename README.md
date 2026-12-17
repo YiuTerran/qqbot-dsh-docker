@@ -6,14 +6,14 @@
 
 | 组件 | 固定版本 |
 | --- | --- |
-| Node.js | `24.22.2`（Debian bookworm slim） |
-| pnpm | `12.18.0` |
+| Node.js | `24.24.0`（Debian bookworm slim） |
+| pnpm | `12.29.0` |
 | 公网 IP 校验 | `ipaddr.js@2.5.0` |
-| dsh | `@deepseek-ai/dsh@0.2.2-rc.1` |
-| QQ 插件 | `@tencent-connect/dsh-qqbot@0.5.5` |
-| QQ Bot SDK | `@tencent-connect/qqbot-nodejs@1.0.5` |
+| dsh | `@deepseek-ai/dsh@0.3.0-rc.2` |
+| QQ 插件 | `@tencent-connect/dsh-qqbot@0.5.6` |
+| QQ Bot SDK | `@tencent-connect/qqbot-nodejs@1.1.0` |
 
-当前版本镜像标签为 `tryao/qqbot-dsh:v0.19.0`，依赖版本见上表；本次升级与验证范围见[升级记录](docs/upstream-upgrade-2026-11-06.md)。dsh 跟随 `next` 通道，但构建固定上述精确版本。可选 TRPG 组件独立发布：Gensokyo-MCP `v0.3.1`、海豹骰 `v1.6.2-bridge.8`。Dockerfile 固定基础镜像摘要及软件包版本；不发布 `latest` 标签。
+当前版本镜像标签为 `tryao/qqbot-dsh:v0.20.0`，依赖版本见上表；本次升级与验证范围见[升级记录](docs/upstream-upgrade-2026-12-16.md)。dsh 跟随 `next` 通道，但构建固定上述精确版本。可选 TRPG 组件独立发布：Gensokyo-MCP `v0.3.1`、海豹骰 `v1.6.2-bridge.8`。Dockerfile 固定基础镜像摘要及软件包版本；不发布 `latest` 标签。
 
 ## 快速部署
 

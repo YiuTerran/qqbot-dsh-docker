@@ -124,22 +124,22 @@ mkdir -p /tmp/qqbot-image-probe
 docker run --rm --entrypoint node --env-file .env \
   --mount "type=bind,src=$PWD/scripts/verify-image-route.mjs,dst=/tmp/verify-image-route.mjs,readonly" \
   --mount type=bind,src=/tmp/qqbot-image-probe,dst=/probe-output \
-  tryao/qqbot-dsh:v0.19.0 /tmp/verify-image-route.mjs /probe-output
+  tryao/qqbot-dsh:v0.20.0 /tmp/verify-image-route.mjs /probe-output
 ```
 
 探测会发起真实图片服务请求并消耗服务额度；不会发送真实 QQ 消息或修改生产额度。真实 QQ 图片和文件投递仍需用机器人账号验证。
 
 ## 升级、回滚与备份
 
-持久化状态位于 `dsh-qqbot-data` 和 `dsh-qqbot-workspace` 命名卷。**操作员在升级前停止机器人并备份两个卷及部署配置**；升级使用明确版本标签，继续挂载相同的卷。`tryao/qqbot-dsh:v0.19.0` 对应 dsh `0.2.2-rc.1`、QQ 插件 `0.5.5` 和 SDK `1.0.5`。将现有 `.env` 的 `IMAGE_TAG` 改为 `v0.19.0` 后，先执行 `docker compose -f docker-compose.qnap.yml pull qqbot`，再执行 `docker compose -f docker-compose.qnap.yml up -d qqbot`；仅修改示例文件不会更新已有部署。
+持久化状态位于 `dsh-qqbot-data` 和 `dsh-qqbot-workspace` 命名卷。**操作员在升级前停止机器人并备份两个卷及部署配置**；升级使用明确版本标签，继续挂载相同的卷。`tryao/qqbot-dsh:v0.20.0` 对应 dsh `0.3.0-rc.2`、QQ 插件 `0.5.6` 和 SDK `1.1.0`。将现有 `.env` 的 `IMAGE_TAG` 改为 `v0.20.0` 后，先执行 `docker compose -f docker-compose.qnap.yml pull qqbot`，再执行 `docker compose -f docker-compose.qnap.yml up -d qqbot`；仅修改示例文件不会更新已有部署。
 
-启动器识别由本项目管理的 `0.5.0`、`0.5.2` 或 `0.5.5` QQ profile，使用镜像内置依赖离线迁移到 `0.5.5`，不在启动时联网安装。只替换 `node_modules`、`package.json` 的托管依赖版本、`pnpm-lock.yaml` 和 `pnpm-workspace.yaml`；用户的 `cordis.patch.yml`、AGENTS、人设、模型偏好、会话、媒体和额度数据继续保留。配置关闭、凭据选择及模型路由沿用现有环境变量；新版本的账户登录、持久凭据、扫码管理界面和原生 Search/Fetch API 不会自动启用。
+启动器识别由本项目管理的 `0.5.0`、`0.5.2`、`0.5.5` 或 `0.5.6` QQ profile，使用镜像内置依赖离线迁移到 `0.5.6`，不在启动时联网安装。只替换 `node_modules`、`package.json` 的托管依赖版本、`pnpm-lock.yaml` 和 `pnpm-workspace.yaml`；用户的 `cordis.patch.yml`、AGENTS、人设、模型偏好、会话、媒体和额度数据继续保留。配置关闭、凭据选择及模型路由沿用现有环境变量；新版本的账户登录、持久凭据、扫码管理界面和原生 Search/Fetch API 不会自动启用。
 
 迁移持有 profile 写锁，先暂存、校验完整策略，再替换依赖；重复启动不重复升级。若进程在替换期间中断，下次启动先恢复旧依赖，再重新尝试。成功后 profile 下的 `.qqbot-runtime-backup-*` 保留原依赖文件供检查，**它不包含会话数据，不能替代完整卷备份**。额外自定义依赖、未知插件版本、异常源码布局或自定义包管理策略会停止启动，并给出诊断；先备份并单独迁移自定义依赖，不能通过删除安全检查绕过。
 
 新版启动异常时，先停止容器，再同时恢复升级前的数据卷备份并使用旧镜像标签。新引擎即使仍写 v4 会话日志，也可能使用旧引擎不理解的事件，不能只降低镜像版本。不要用空卷替换现有卷，也不要把缺少 `/opt/qqbot-defaults/{chat-policy,web-pages}.mjs` 的旧镜像用于已升级的卷。
 
-迁移专项回归：`IMAGE=dsh-qqbot:test-local ./scripts/test-runtime-upgrade.sh` 默认使用真实 `v0.17.0` 旧镜像；增加 `LEGACY_IMAGE=tryao/qqbot-dsh:v0.18.2 LEGACY_VERSION=0.5.2` 可验证 `v0.18.2` 旧卷。两者都只使用临时容器、临时卷，覆盖中断恢复、真实旧日志续接、实际入口升级和整卷回滚；缺少旧镜像时会先拉取。两个原生架构的 CI 均执行这两项。
+迁移专项回归：`IMAGE=dsh-qqbot:test-local ./scripts/test-runtime-upgrade.sh` 默认使用真实 `v0.17.0` 旧镜像；增加 `LEGACY_IMAGE=tryao/qqbot-dsh:v0.18.2 LEGACY_VERSION=0.5.2` 或 `LEGACY_IMAGE=tryao/qqbot-dsh:v0.19.0 LEGACY_VERSION=0.5.5` 可验证对应旧卷。它们都只使用临时容器、临时卷，覆盖中断恢复、真实旧日志续接、实际入口升级和整卷回滚；缺少旧镜像时会先拉取。两个原生架构的 CI 均执行这些项。
 
 本地构建和离线回归不操作线上数据，也不代表 QQ 验收。发布前在独立测试环境检查 `.userid`、能力询问、命令用法、图片、文件及互动澄清，并分别记录真实模型与 QQ 投递结果。
 

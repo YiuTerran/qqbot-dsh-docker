@@ -19,7 +19,7 @@ catch (error) { if (error.code !== 'EEXIST') throw error; }
 const { Context } = await import(`${dshRoot}cordis/lib/index.js`);
 const { default: SystemPrompt } = await import(`${dshRoot}dsh-system-prompt/lib/index.js`);
 const { default: ToolRuntime } = await import(`${dshRoot}dsh-tools/lib/index.js`);
-const NativeToolExecutor = await import(`${dshRoot}dsh-tool-executor-native/lib/index.js`);
+const NativeToolExecutor = await import(`${dshRoot}dsh-tool-registry-native/lib/index.js`);
 const { default: WebRuntime } = await import(`${dshRoot}dsh-web/lib/index.js`);
 const adapter = '/data/profiles/qqbot/node_modules/@tencent-connect/dsh-qqbot/lib/';
 const { handleInbound } = await import(`${adapter}transport/inbound.js`);
@@ -50,6 +50,7 @@ test('native QQ chain keeps image-only messages lazy and analyzes recent images 
 
     const runtime = new Context();
     t.after(() => runtime.fiber.dispose());
+    runtime.provide('sessionProjections', { register: async () => ({ stateOf: () => undefined }) });
     await runtime.plugin(SystemPrompt, {});
     await runtime.plugin(ToolRuntime);
     await runtime.plugin(NativeToolExecutor);

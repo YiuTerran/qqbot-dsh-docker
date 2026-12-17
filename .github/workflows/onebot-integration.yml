@@ -37,6 +37,8 @@ jobs:
         run: IMAGE=dsh-qqbot:onebot-${{ matrix.arch }} ./scripts/test-runtime-upgrade.sh
       - name: Verify persistent runtime upgrade from v0.18.2
         run: IMAGE=dsh-qqbot:onebot-${{ matrix.arch }} LEGACY_IMAGE=tryao/qqbot-dsh:v0.18.2 LEGACY_VERSION=0.5.2 ./scripts/test-runtime-upgrade.sh
+      - name: Verify persistent runtime upgrade from v0.19.0
+        run: IMAGE=dsh-qqbot:onebot-${{ matrix.arch }} LEGACY_IMAGE=tryao/qqbot-dsh:v0.19.0 LEGACY_VERSION=0.5.5 ./scripts/test-runtime-upgrade.sh
 
       - name: Build native backend validation images
         run: |

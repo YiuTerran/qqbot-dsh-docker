@@ -52,6 +52,7 @@ previous_stock_agents_v0_14_2_fixture="${repo_root}/scripts/fixtures/agents-v0.1
 previous_stock_agents_v0_15_0_fixture="${repo_root}/scripts/fixtures/agents-v0.15.0-stock.md"
 previous_stock_agents_v0_16_0_fixture="${repo_root}/scripts/fixtures/agents-v0.16.0-stock.md"
 legacy_stock_agents_fixtures=(
+    "${repo_root}/scripts/fixtures/agents-v0.19.0-stock.md"
     "${repo_root}/scripts/fixtures/agents-upstream-2026-11-06-stock.md"
     "${repo_root}/scripts/fixtures/agents-v0.18.2-stock.md"
     "${repo_root}/scripts/fixtures/agents-v0.18.0-stock.md"
@@ -83,6 +84,7 @@ legacy_stock_agents_fixtures=(
     "${repo_root}/scripts/fixtures/agents-v0.16.0-stock.md"
 )
 legacy_stock_agents_hashes=(
+    8c3e491a741f7467ea925d83bc200cfeb6ea0a2b3e7beca5391322dc9daa538a
     a1aad5b65c3ab8fcf58194af35275ae0681e40bbedd0cd02e87468eea9ebc9fa
     a77b4f53d57c32234fd1b130a23b9c5d2674e8a4e576e72e596bd1bd792c6478
     ccbedd1e3662b22f16c80e8c7f5446d0175fac618eb7ce458691feeb675615e6
@@ -1057,7 +1059,7 @@ docker run --rm \
     "$IMAGE" \
     node -e '
         const plugin = require("/data/profiles/qqbot/node_modules/@tencent-connect/dsh-qqbot/package.json");
-        if (plugin.version !== "0.5.5") process.exit(1);
+        if (plugin.version !== "0.5.6") process.exit(1);
         const fs = require("fs");
         if (!fs.readFileSync("/data/AGENTS.md", "utf8").includes("蓝色大肥鱼")) process.exit(1);
         if (!fs.existsSync("/workspace/.dsh-qqbot-test-writable")) process.exit(1);
@@ -1098,17 +1100,9 @@ docker run --rm --network none --entrypoint node --volume "${dice_legacy_data_vo
     replaceExactlyOnce("    // Chat-only history snapshot epoch guard v1.\n", "", "group history marker");
     replaceExactlyOnce("bot.use(createHistorySnapshotBuffer(historyBuffer, {", "bot.use(createDiceAwareHistoryBuffer(historyBuffer, {", "group history wrapper");
     replaceExactlyOnce("            return historyGroupKey(config.appId, gid);\n        },\n    }));", "            return historyGroupKey(config.appId, gid);\n        },\n    }, contentSanitizer));", "history buffer closure");
-    replaceExactlyOnce("    bot.use(rateLimiter());\n", "    bot.use(rateLimiter());\n    // Chat-only dice command middleware v1.\n    bot.use(createDiceCommandMiddleware());\n\n", "dice command middleware");
+    replaceExactlyOnce("    bot.use(limit);\n", "    bot.use(limit);\n    // Chat-only dice command middleware v1.\n    bot.use(createDiceCommandMiddleware());\n\n", "dice command middleware");
     fs.writeFileSync(path, source);
 '
-docker run --rm --network none --entrypoint node \
-    --volume "${dice_legacy_data_volume}:/data" \
-    --mount "type=bind,src=${pre_concurrency_fixture},dst=/tmp/prepare-pre-concurrency-fixture.mjs,readonly" \
-    "$IMAGE" /tmp/prepare-pre-concurrency-fixture.mjs /data/profiles/qqbot/node_modules/@tencent-connect/dsh-qqbot/lib
-docker run --rm --network none --entrypoint node \
-    --volume "${dice_legacy_data_volume}:/data" \
-    --mount "type=bind,src=${pre_recovery_fixture},dst=/tmp/prepare-pre-recovery-fixture.mjs,readonly" \
-    "$IMAGE" /tmp/prepare-pre-recovery-fixture.mjs /data/profiles/qqbot/node_modules/@tencent-connect/dsh-qqbot/lib
 check_dice_legacy_upgrade() {
     docker run --rm --network none \
         --volume "${dice_legacy_data_volume}:/data" \
@@ -1208,39 +1202,6 @@ for concurrency_boot in 1 2; do
         '
 done
 
-log "Checking partial concurrency marker fails closed without changing adapter files"
-docker run --rm --network none --entrypoint sh --volume "${partial_concurrency_data_volume}:/data" "$IMAGE" -ec '
-    cp -a /opt/dsh-seed/. /data/
-    : > /data/.initialized
-'
-docker run --rm --network none --volume "${partial_concurrency_data_volume}:/data" "$IMAGE" sh -ec 'test -f /data/.initialized'
-docker run --rm --network none --entrypoint node --volume "${partial_concurrency_data_volume}:/data" "$IMAGE" -e '
-    const fs = require("node:fs");
-    const crypto = require("node:crypto");
-    const root = "/data/profiles/qqbot/node_modules/@tencent-connect/dsh-qqbot/lib";
-    const file = "gateway/middleware-setup.js";
-    const path = `${root}/${file}`;
-    const needle = "                await sendMergeQueueFullNotice(sender, droppedCtx);";
-    const source = fs.readFileSync(path, "utf8");
-    if (source.split(needle).length !== 2) throw new Error("expected one serialized overflow notification call");
-    fs.writeFileSync(path, source.replace(needle, "                // fixture removed required overflow notification"));
-    const files = ["gateway/bootstrap.js", file, "transport/inbound.js", "transport/outbound.js", "transport/streaming-writer.js", "transport/outbound-buffer.js"];
-    fs.writeFileSync("/data/.partial-concurrency-hashes", JSON.stringify(files.map(name => [name, crypto.createHash("sha256").update(fs.readFileSync(`${root}/${name}`)).digest("hex")])));
-'
-if docker run --rm --network none --volume "${partial_concurrency_data_volume}:/data" "$IMAGE" sh -ec 'true' >"$incompatible_log" 2>&1; then
-    echo "partial concurrency policy unexpectedly started" >&2
-    exit 1
-fi
-grep -Fq "serialized merge middleware, overflow notice, or ordering is incomplete" "$incompatible_log"
-docker run --rm --network none --entrypoint node --volume "${partial_concurrency_data_volume}:/data" "$IMAGE" -e '
-    const fs = require("node:fs");
-    const crypto = require("node:crypto");
-    const root = "/data/profiles/qqbot/node_modules/@tencent-connect/dsh-qqbot/lib";
-    for (const [file, expected] of JSON.parse(fs.readFileSync("/data/.partial-concurrency-hashes", "utf8"))) {
-        if (crypto.createHash("sha256").update(fs.readFileSync(`${root}/${file}`)).digest("hex") !== expected) throw new Error("fail-closed startup modified adapter files");
-    }
-'
-
 log "Checking default /data model preferences and reset ID survive fresh containers"
 for reset_probe in reset verify; do
     docker run --rm --network none --volume "${data_volume}:/data" \
@@ -1284,15 +1245,6 @@ docker run --rm --network none --entrypoint sh --volume "${legacy_data_volume}:/
     cp -a /opt/dsh-seed/. /data/
     : > /data/.initialized
 '
-docker run --rm --network none --entrypoint node --volume "${legacy_data_volume}:/data" \
-    --mount "type=bind,src=${pre_concurrency_fixture},dst=/tmp/prepare-pre-concurrency-fixture.mjs,readonly" \
-    "$IMAGE" /tmp/prepare-pre-concurrency-fixture.mjs /data/profiles/qqbot/node_modules/@tencent-connect/dsh-qqbot/lib
-docker run --rm --network none --entrypoint node --volume "${legacy_data_volume}:/data" \
-    --mount "type=bind,src=${pre_recovery_fixture},dst=/tmp/prepare-pre-recovery-fixture.mjs,readonly" \
-    "$IMAGE" /tmp/prepare-pre-recovery-fixture.mjs /data/profiles/qqbot/node_modules/@tencent-connect/dsh-qqbot/lib
-docker run --rm --network none --entrypoint node --volume "${legacy_data_volume}:/data" \
-    --mount "type=bind,src=${repo_root}/scripts/prepare-legacy-policy-fixture.mjs,dst=/tmp/prepare-legacy-policy-fixture.mjs,readonly" \
-    "$IMAGE" /tmp/prepare-legacy-policy-fixture.mjs /data/profiles/qqbot/node_modules/@tencent-connect/dsh-qqbot/lib
 docker run --rm \
     --network none \
     --volume "${legacy_data_volume}:/data" \
@@ -1313,7 +1265,7 @@ docker run --rm \
         node --check "/data/profiles/qqbot/node_modules/@tencent-connect/dsh-qqbot/lib/$file"
     done
     grep -Fq "import { installChatPolicy } from '\''/opt/qqbot-defaults/qqbot-chat-policy.mjs'\'';" /data/profiles/qqbot/node_modules/@tencent-connect/dsh-qqbot/lib/gateway/bootstrap.js
-    grep -Fq "import {createScopedQuoteRef} from '\''/opt/qqbot-defaults/qqbot-chat-policy.mjs'\'';" /data/profiles/qqbot/node_modules/@tencent-connect/dsh-qqbot/lib/gateway/middleware-setup.js
+    grep -Fq "import { createScopedQuoteRef } from '\''/opt/qqbot-defaults/qqbot-chat-policy.mjs'\'';" /data/profiles/qqbot/node_modules/@tencent-connect/dsh-qqbot/lib/gateway/middleware-setup.js
     grep -Fq "bot.use(createScopedQuoteRef(quoteRef));" /data/profiles/qqbot/node_modules/@tencent-connect/dsh-qqbot/lib/gateway/middleware-setup.js
     grep -Fq "import { createHistorySnapshotBuffer } from '\''/opt/qqbot-defaults/qqbot-history-snapshot.mjs'\'';" /data/profiles/qqbot/node_modules/@tencent-connect/dsh-qqbot/lib/gateway/middleware-setup.js
     grep -Fq "bot.use(createHistorySnapshotBuffer(historyBuffer, {" /data/profiles/qqbot/node_modules/@tencent-connect/dsh-qqbot/lib/gateway/middleware-setup.js

@@ -76,7 +76,7 @@ await edit('transport/outbound.js', (source) => {
         '    onToolResult(record, event) {', 'friendly tool handler');
     source = replaceOnce(source, [
         '        const resultBlocks = raw?.data?.message?.content;',
-        "        const failed = event.error !== undefined || (Array.isArray(resultBlocks) && resultBlocks.some((block) => block?.type === 'tool-result' && block.isError === true));",
+        "        const failed = event.error !== undefined || event.isError === true || (Array.isArray(resultBlocks) && resultBlocks.some((block) => block?.type === 'tool-result' && block.isError === true));",
         '        if (failed) {',
         "            void this.send(record, formatToolFailure(), 'sendToolResultError');",
         '            return;',

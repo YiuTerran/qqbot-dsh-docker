@@ -14,7 +14,7 @@ const seed = '/opt/dsh-seed/profiles/qqbot';
 const pkg = 'node_modules/@tencent-connect/dsh-qqbot/package.json';
 const version = async profile => JSON.parse(await readFile(join(profile, pkg), 'utf8')).version;
 const legacyVersion = process.env.QQBOT_LEGACY_VERSION ?? '0.5.0';
-assert.ok(['0.5.0', '0.5.2'].includes(legacyVersion));
+assert.ok(['0.5.0', '0.5.2', '0.5.5'].includes(legacyVersion));
 assert.equal(await version(legacy), legacyVersion);
 
 async function fixture(t) {
@@ -51,8 +51,8 @@ const child = (profile, crashAt = '') => execute(process.execPath, ['--input-typ
 test('real old dependency tree upgrades offline, preserves user state and retains a rollback copy', async t => {
     const f = await fixture(t);
     assert.equal(await migrateProfileRuntime(f.profile, seed), true);
-    assert.equal(await version(f.profile), '0.5.5');
-    assert.equal(JSON.parse(await readFile(join(f.profile, 'node_modules/@tencent-connect/qqbot-nodejs/package.json'))).version, '1.0.5');
+    assert.equal(await version(f.profile), '0.5.6');
+    assert.equal(JSON.parse(await readFile(join(f.profile, 'node_modules/@tencent-connect/qqbot-nodejs/package.json'))).version, '1.1.0');
     const backups = (await readdir(f.profile)).filter(name => name.startsWith('.qqbot-runtime-backup-'));
     assert.equal(backups.length, 1);
     assert.equal(await version(join(f.profile, backups[0])), legacyVersion);
@@ -66,7 +66,7 @@ for (const point of ['prepared', ...['node_modules', 'package.json', 'pnpm-lock.
         const f = await fixture(t);
         await assert.rejects(child(f.profile, point), error => error.signal === 'SIGKILL');
         await child(f.profile);
-        assert.equal(await version(f.profile), '0.5.5');
+        assert.equal(await version(f.profile), '0.5.6');
         await preserved(f);
     });
 }
@@ -82,7 +82,7 @@ test('validation failure restores dependencies before returning', async t => {
 test('concurrent migrations serialize and commit once', async t => {
     const f = await fixture(t);
     await Promise.all([child(f.profile), child(f.profile)]);
-    assert.equal(await version(f.profile), '0.5.5');
+    assert.equal(await version(f.profile), '0.5.6');
     assert.equal((await readdir(f.profile)).filter(name => name.startsWith('.qqbot-runtime-backup-')).length, 1);
 });
 for (const kind of ['custom-dependency', 'custom-workspace', 'unknown-version', 'unknown-layout', 'foreign-core']) {
@@ -99,7 +99,7 @@ for (const kind of ['custom-dependency', 'custom-workspace', 'unknown-version', 
             const manifest = JSON.parse(await readFile(path));
             manifest.version = '0.4.9';
             await writeFile(path, JSON.stringify(manifest));
-        } else if (kind === 'unknown-layout') await writeFile(join(f.profile, 'node_modules/@tencent-connect/dsh-qqbot/dist/index.js'), '// unknown layout\n');
+        } else if (kind === 'unknown-layout') await writeFile(join(f.profile, `node_modules/@tencent-connect/dsh-qqbot/${['0.5.0', '0.5.2'].includes(legacyVersion) ? 'dist' : 'lib'}/index.js`), '// unknown layout\n');
         else await mkdir(join(f.profile, 'node_modules/@deepseek-ai'));
         const before = await readFile(join(f.profile, 'package.json'), 'utf8');
         await assert.rejects(migrateProfileRuntime(f.profile, seed));

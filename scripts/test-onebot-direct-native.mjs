@@ -85,8 +85,14 @@ function assembleProductionChain({ service, groupAllow, requireMention = false, 
     });
     const layers = [];
     const actualManager = manager ?? { questionChannel: { tryAnswer() { return false; } }, async remove() {} };
+    const config = gatewayConfig({ groupAllow, requireMention });
+    actualManager.accountAccess ??= {
+        currentAccess: () => config.access,
+        commandAccessError: () => undefined,
+        isActivePairCode: () => false,
+    };
     setupMiddlewares({ use(middleware) { layers.push(middleware); } },
-        gatewayConfig({ groupAllow, requireMention }), actualManager, testLogger, sender, directRouter, service);
+        config, actualManager, testLogger, sender, directRouter, service);
     return { directRouter, layers, manager: actualManager };
 }
 
@@ -398,10 +404,10 @@ test('the real SDK chain routes .r2d7 directly while same-group model work is bl
 
     const middlewareSource = await readFile(join(adapterRoot, 'gateway/middleware-setup.js'), 'utf8');
     const orderedCalls = [
-        'bot.use(accessPolicy({',
-        'bot.use(mentionGate({',
+        'accessPolicy({',
+        'bot.use(mention);',
         'bot.use(contentSanitizer({',
-        'bot.use(rateLimiter());',
+        'bot.use(limit);',
         '// Chat-only OneBot /new cancellation v1.',
         'bot.use(slash.middleware);',
         '// Chat-only OneBot direct router middleware v1.',
@@ -801,7 +807,15 @@ test('bootstrap executes with stubs and passes the registered service and sender
     imports.set('@tencent-connect/qqbot-nodejs/protocol', { MediaApi: {}, MessageApi: {}, messagePath: '/messages' });
     imports.set('@tencent-connect/qqbot-nodejs', { QQBot: FakeBot });
     imports.set('../session/index.js', { SessionManager: FakeManager });
-    imports.set('../transport/index.js', { handleInbound() {}, createOutboundHandler() { return { routeSessionEvent() {}, routeStreamFrame() {} }; } });
+    imports.set('../transport/index.js', { handleInbound() {}, createOutboundHandler() { return { routeSessionEvent() {}, routeStreamFrame() {} }; }, createTurnTracker() { return {}; } });
+    imports.set('../transport/qq-input-origin.js', { QqInputRegistry: class {}, inputOriginTtlMs() { return 60000; } });
+    imports.set('../runtime/account-service.js', { AccountAccessService: class { currentAccess() { return { c2cMode: 'open', c2cAllow: [], groupMode: 'open', groupAllow: [], commandMode: 'open' }; } commandAccessError() { return undefined; } isActivePairCode() { return false; } } });
+    imports.set('../runtime/account-routes.js', { createAccountRpcHandler() { return {}; } });
+    imports.set('../runtime/config-routes.js', { createConfigRpcHandler() { return {}; } });
+    imports.set('../runtime/model-options.js', { createModelOptionsProvider() { return {}; } });
+    imports.set('../rpc-carrier.js', { registerPluginRpc() {} });
+    imports.set('../shared/rpc-protocol.js', { ACCOUNT_RPC_ENDPOINT: 'account', CONFIG_RPC_ENDPOINT: 'config' });
+    imports.set('../commands/index.js', { describeCommands() { return []; } });
     imports.set('../transport/events.js', { parseStreamFrame() { return undefined; } });
     imports.set('../transport/reply-limiter.js', { ReplyLimiter: FakeReplyLimiter });
     imports.set('../transport/msgid-cache.js', { cacheMsgId() {}, cacheEventId() {} });

@@ -401,7 +401,7 @@ export class QuestionChannel {
                 || request?.questions !== trusted.questions || trusted.channel !== this) return next();
             return this.askViaQQ(trusted);
         };
-        const disposer = ctx.on('user-questions/request', this.provider, { prepend: true });
+        const disposer = ctx.on('user-questions/request', this.provider, { global: true, prepend: true });
         this.providerDisposer = typeof disposer === 'function' ? disposer : undefined;
         this.logger?.info?.('[qqbot-question] controlled QQ question provider installed');
     }
@@ -573,7 +573,7 @@ export class QuestionChannel {
         entry.phase = 'active';
         entry.timer = this.setTimeoutImpl(() => this.finish(entry, 'timed-out'), this.timeoutMs());
         entry.timer?.unref?.();
-        if (initial && entry.pendingAnswer) {
+        if (entry.pendingAnswer) {
             const pending = entry.pendingAnswer;
             entry.pendingAnswer = undefined;
             this.acceptAnswer(entry, pending.answer, pending.credential);
@@ -656,7 +656,7 @@ export class QuestionChannel {
         const dedupe = this.markInput(identity.scope, identity.targetId, 'interaction', event.id);
         if (dedupe !== 'new') return true;
         const credential = { scope: identity.scope, targetId: identity.targetId, eventId: identity.eventId };
-        if (entry.phase === 'sending-initial') {
+        if (entry.phase === 'sending-initial' || entry.phase === 'sending-next') {
             if (!entry.pendingAnswer) entry.pendingAnswer = { answer, credential };
             return true;
         }
@@ -741,7 +741,7 @@ export function registerQuestionTool(ctx, channel) {
         description: 'Ask up to three sequential clarifying questions only when necessary to complete the matching original QQ request. Use its opaque requestId. Each complete rendered question including options and instructions is limited to 2000 Unicode code points. Single-choice options show owner-only buttons; multi-select uses numbered replies. Wait for each answer or terminal status; never repeat a completed or uncertain request.',
         parameters: questionToolSchema(),
         output: {
-            schema: outputSchema(),
+            schema: { type: 'object' },
             render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
         },
         async execute(args, exec) {

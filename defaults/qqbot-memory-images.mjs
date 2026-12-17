@@ -41,10 +41,10 @@ function validTarget(target) {
     return target && ['width', 'height', 'maxBytes'].every(key => Number.isSafeInteger(target[key]) && target[key] > 0);
 }
 
-async function requestVersion(call, entry, target, signal) {
+async function requestVersion(call, entry, target, signal, policy) {
     assertActive(call, signal);
     if (!validTarget(target)) throw new Error('Invalid memory image request target.');
-    const variantId = requestImageVariantId(entry.ref, target);
+    const variantId = requestImageVariantId(entry.ref, target, policy);
     const cached = entry.versions.get(variantId);
     if (cached) return cached;
     let output = { data: entry.data, mediaType: entry.ref.mediaType, width: entry.ref.width, height: entry.ref.height };
@@ -92,6 +92,10 @@ function installMemoryReads(store) {
     const nativeRead = store.readImage.bind(store);
     const nativeRequest = store.readImageRequest.bind(store);
     const nativePath = store.imageHostPath.bind(store);
+    const requestPolicy = store.requestImageResizePolicy ?? {
+        minShrinkFactor: 1.1,
+        byteHeadroom: 0.95,
+    };
     const token = Object.freeze({
         compress: typeof store.compression?.run === 'function'
             ? task => store.compression.run(task) : task => task(),
@@ -104,7 +108,7 @@ function installMemoryReads(store) {
     };
     store.readImageRequest = async (ref, target, signal) => {
         const memory = resolveMemoryImage(token, ref, signal);
-        return memory ? token.compress(() => requestVersion(memory.call, memory.entry, target, signal)) : nativeRequest(ref, target, signal);
+        return memory ? token.compress(() => requestVersion(memory.call, memory.entry, target, signal, requestPolicy)) : nativeRequest(ref, target, signal);
     };
     store.imageHostPath = (ref) => resolveMemoryImage(token, ref) ? undefined : nativePath(ref);
     Object.defineProperty(store, memoryReadToken, { value: token });
@@ -125,6 +129,8 @@ export async function withMemoryVisionImage(store, input, signal, callback) {
         maxPixels: DEFAULT_NORMALIZED_IMAGE_MAX_PIXELS,
         maxDimension: DEFAULT_NORMALIZED_IMAGE_MAX_DIMENSION,
         maxBytes: DEFAULT_NORMALIZED_IMAGE_MAX_BYTES,
+        minShrinkFactor: 1.1,
+        byteHeadroom: 0.95,
     };
     // This SDK function fully validates and normalizes, but never commits bytes.
     const prepared = await token.compress(() => {

@@ -14,10 +14,10 @@ const { SessionManager } = await import(`${process.env.QQBOT_ADAPTER_DIST}/sessi
 test('QQ manual compaction preserves the session and refreshes current capabilities afterwards', async t => {
     const ctx = new Context();
     t.after(() => ctx.fiber.dispose());
-    for (const name of ['dsh-session-projection', 'dsh-session', 'dsh-agent', 'dsh-system-prompt',
-        'dsh-llm', 'dsh-tools', 'dsh-tool-executor-native', 'dsh-agent-loop', 'dsh-web', 'dsh-token-meter', 'dsh-compaction-basic']) {
+    for (const name of ['dsh-session-data-persisted', 'dsh-session-store', 'dsh-session-projection', 'dsh-agent', 'dsh-system-prompt',
+        'dsh-llm', 'dsh-tools', 'dsh-tool-registry-native', 'dsh-agent-loop', 'dsh-web', 'dsh-token-meter', 'dsh-compaction-basic']) {
         const loaded = await import(`${root}/${name}/lib/index.js`);
-        await ctx.plugin(loaded.default ?? loaded, name === 'dsh-agent-loop' ? { agents: [] }
+        await ctx.plugin(loaded.default ?? loaded, name === 'dsh-agent-loop' ? {}
             : name === 'dsh-compaction-basic' ? { auto: false } : {});
     }
     let capabilities;
@@ -29,7 +29,10 @@ test('QQ manual compaction preserves the session and refreshes current capabilit
         async resolveModel(provider, id) { return { provider, id, name: id, context: { contextWindow: 1_000_000 }, defaultMaxTokens: 4096 }; }
         async *stream(request) {
             requests.push(request);
-            yield { type: 'text-delta', index: 0, text: summarizing ? 'COMPACT_SUMMARY_SENTINEL: retain the conversation topic.' : 'fixture answer' };
+            const text = summarizing ? 'COMPACT_SUMMARY_SENTINEL: retain the conversation topic.' : 'fixture answer';
+            yield { type: 'block-start', index: 0, blockType: 'text' };
+            yield { type: 'text-delta', index: 0, text };
+            yield { type: 'block-end', index: 0, block: { type: 'text', text } };
             yield { type: 'finish', reason: { kind: 'stop' } };
         }
     }

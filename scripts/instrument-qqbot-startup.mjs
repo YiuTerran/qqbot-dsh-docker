@@ -9,7 +9,7 @@ if (!root) {
 const indexPath = join(root, 'index.js');
 const gatewayPath = join(root, 'gateway', 'bootstrap.js');
 const manifest = JSON.parse(await readFile(join(root, '..', 'package.json'), 'utf8'));
-if (manifest.version !== '0.5.5') throw new Error('Startup diagnostics require dsh-qqbot 0.5.5.');
+if (manifest.version !== '0.5.6') throw new Error('Startup diagnostics require dsh-qqbot 0.5.6.');
 
 function replaceOne(content, expression, replacement, label, path) {
   const matches = [...content.matchAll(expression)];
@@ -28,13 +28,13 @@ let gateway = await readFile(gatewayPath, 'utf8');
 if (!index.includes('[im-qqbot] gateway initialization failed:')) {
   index = replaceOne(
     index,
-    /^(\s*)await bootstrapGateway\(ctx, agents, resolvedConfig, logger\);$/gm,
+    /^(\s*)await bootstrapGateway\(ctx, agents, resolvedConfig, logger(, connection)?\);$/gm,
     (match) => {
       const indent = match[1];
       const trace = index.includes('[im-qqbot] QQ credentials resolved; initializing gateway')
         ? ''
         : `${indent}console.log('[im-qqbot] QQ credentials resolved; initializing gateway');\n`;
-      return `${trace}${indent}try {\n${indent}  await bootstrapGateway(ctx, agents, resolvedConfig, logger);\n${indent}} catch (err) {\n${indent}  console.error(\`[im-qqbot] gateway initialization failed: \${err instanceof Error ? err.stack ?? err.message : String(err)}\`);\n${indent}  throw err;\n${indent}}`;
+      return `${trace}${indent}try {\n${indent}  await bootstrapGateway(ctx, agents, resolvedConfig, logger${match[2] ?? ''});\n${indent}} catch (err) {\n${indent}  console.error(\`[im-qqbot] gateway initialization failed: \${err instanceof Error ? err.stack ?? err.message : String(err)}\`);\n${indent}  throw err;\n${indent}}`;
     },
     'gateway initialization trace',
     indexPath,

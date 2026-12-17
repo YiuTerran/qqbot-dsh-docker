@@ -963,6 +963,7 @@ integration('real SessionManager commits a durable new session ID while preservi
             prefsPath: path,
             overrides: new Map(),
             sessionIds: new Map(),
+            sessionKeys: new Map(),
             presets: new Map(),
         });
         prefs.load();
@@ -1038,7 +1039,7 @@ integration('strict reset leaves the active session and history untouched when d
     manager.modelResolver = Object.create(ModelResolver.prototype);
     const prefs = Object.create(PrefsStore.prototype);
     prefs.deleted = { overrides: new Set(), sessionIds: new Set(), presets: new Set() };
-    Object.assign(prefs, { prefsPath: blockedPath, overrides: new Map(), sessionIds: new Map(), presets: new Map() });
+    Object.assign(prefs, { prefsPath: blockedPath, overrides: new Map(), sessionIds: new Map(), sessionKeys: new Map(), presets: new Map() });
     const scope = 'group';
     const peerId = 'write-failure-group';
     const key = manager.sessionKey(scope, peerId);
@@ -1083,7 +1084,7 @@ integration('strict reset keeps its durable commit when cancel or disposal throw
         const createPrefs = () => {
             const prefs = Object.create(PrefsStore.prototype);
             prefs.deleted = { overrides: new Set(), sessionIds: new Set(), presets: new Set() };
-            Object.assign(prefs, { prefsPath, overrides: new Map(), sessionIds: new Map(), presets: new Map() });
+            Object.assign(prefs, { prefsPath, overrides: new Map(), sessionIds: new Map(), sessionKeys: new Map(), presets: new Map() });
             prefs.load();
             return prefs;
         };

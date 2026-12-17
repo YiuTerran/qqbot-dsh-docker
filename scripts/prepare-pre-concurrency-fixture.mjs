@@ -108,7 +108,7 @@ function revertDeepSeekTimeoutNotices(source) {
 // Strip the newest layer before constructing any historical fixture.
 await edit('gateway/bootstrap.js', (source) => source
     .replace('    // Chat-only capability registry v1.\n    const capabilities = installChatPolicy(ctx);', '    installChatPolicy(ctx);')
-    .replace("    manager.qqbotCapabilities = capabilities;\n    manager.qqbotCapabilitySnapshot = () => capabilities.getSnapshot({\n        toolSchemas: ctx.get('tools')?.schemas() ?? [],\n        requestContext: { view: 'deployment' },\n    }).snapshot;\n", '')
+    .replace("    manager.qqbotCapabilities = capabilities;\n    manager.qqbotCapabilitySnapshot = () => capabilities.getSnapshot({\n        toolSchemas: ctx.get('tools')?.getAll?.() ?? [],\n        requestContext: { view: 'deployment' },\n    }).snapshot;\n", '')
     .replace('    capabilities.setOnebotProvider(() => onebotService.capabilityState());\n', '')
     .replace("    capabilities.setConfigured('vision', config.vision.enabled ? 'enabled' : 'disabled');\n    capabilities.setConfigured('questions', 'enabled');\n    capabilities.setConfigured('asset_images', 'enabled');\n", ''));
 await edit('transport/inbound.js', (source) => source.replace(

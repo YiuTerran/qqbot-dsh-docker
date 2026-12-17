@@ -396,7 +396,7 @@ integration('native tool error events and isError blocks defer one safe notice u
         }, {});
         const errorShapes = [
             { error: { code: 'INVALID_REQUEST', message: sensitive } },
-            { content: [{ type: 'tool-result', isError: true, content: [{ type: 'text', text: sensitive }] }] },
+            { isError: true },
         ];
         for (const [index, shape] of errorShapes.entries()) {
             const callId = `unsafe-error-${index}`;
@@ -406,7 +406,7 @@ integration('native tool error events and isError blocks defer one safe notice u
             handler.routeSessionEvent({ header: { id: record.sessionId } }, {
                 type: 'tool/result', data: {
                     error: shape.error,
-                    message: { source: { callId }, content: shape.content ?? [{ type: 'text', text: sensitive }] },
+                    message: { source: { callId }, isError: shape.isError === true, content: [{ type: 'text', text: sensitive }] },
                 },
             });
             await new Promise((resolvePromise) => setImmediate(resolvePromise));
@@ -436,7 +436,7 @@ integration('a tool retry followed by the final answer suppresses the pending fa
             handler.routeSessionEvent({ header: { id: record.sessionId } }, { type: 'tool/call', data: { callId, name: 'web_search', arguments: '{}' } });
             handler.routeSessionEvent({ header: { id: record.sessionId } }, { type: 'tool/result', data: {
                 error,
-                message: { source: { callId }, content: [{ type: 'tool-result', isError: !!error, content: [{ type: 'text', text: error ? sensitive : 'found' }] }] },
+                message: { source: { callId }, isError: !!error, content: [{ type: 'text', text: error ? sensitive : 'found' }] },
             } });
         };
         sendResult('first', { code: 'UNKNOWN', message: sensitive });
@@ -637,7 +637,7 @@ integration('native successful tool results retain their existing display behavi
         });
         handler.routeSessionEvent({ header: { id: record.sessionId } }, {
             type: 'tool/result', data: { message: {
-                source: { callId }, content: [{ type: 'tool-result', isError: false, content: [{ type: 'text', text }] }],
+                source: { callId }, isError: false, content: [{ type: 'text', text }],
             } },
         });
         await new Promise((resolvePromise) => setImmediate(resolvePromise));
@@ -663,9 +663,8 @@ integration('image and Markdown model receipts never produce a separate public t
                     type: 'tool/call', data: { callId, name, arguments: '{}' },
                 });
                 handler.routeSessionEvent({ header: { id: record.sessionId } }, {
-                    type: 'tool/result', data: { message: { source: { callId }, content: [
-                        { type: 'tool-result', isError: false, content: [{ type: 'text',
-                            text: JSON.stringify({ status, notice: 'Fixed receipt' }) }] },
+                    type: 'tool/result', data: { message: { source: { callId }, isError: false, content: [
+                        { type: 'text', text: JSON.stringify({ status, notice: 'Fixed receipt' }) },
                     ] } },
                 });
                 await new Promise((resolvePromise) => setImmediate(resolvePromise));

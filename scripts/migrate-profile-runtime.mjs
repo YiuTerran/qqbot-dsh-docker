@@ -10,8 +10,9 @@ import { createRequire } from 'node:module';
 const files = ['node_modules', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml'];
 const plugin = '@tencent-connect/dsh-qqbot';
 const sdk = '@tencent-connect/qqbot-nodejs';
-const targetVersion = '0.5.5';
-const supported = new Set(['0.5.0', '0.5.2', targetVersion]);
+const targetVersion = '0.5.6';
+const targetSdkVersion = '1.1.0';
+const supported = new Set(['0.5.0', '0.5.2', '0.5.5', targetVersion]);
 const journalName = '.qqbot-runtime-migration.json';
 const exists = async path => { try { return await lstat(path); } catch (error) { if (error.code === 'ENOENT') return undefined; throw error; } };
 const json = async path => JSON.parse(await readFile(path, 'utf8'));
@@ -64,7 +65,7 @@ async function checkWorkspace(profile, seed) {
     if (!config || JSON.stringify(config.packages) !== '["."]' || config.nodeLinker !== 'hoisted'
         || config.autoInstallPeers !== false
         || Object.keys(config).some(key => !['packages', 'nodeLinker', 'autoInstallPeers', 'overrides'].includes(key))
-        || (config.overrides !== undefined && (Object.keys(config.overrides).join() !== sdk || config.overrides[sdk] !== '1.0.5'))) {
+        || (config.overrides !== undefined && (Object.keys(config.overrides).join() !== sdk || !['1.0.5', targetSdkVersion].includes(config.overrides[sdk])))) {
         throw new Error('Unrecognized QQ profile workspace settings; refusing to overwrite custom dependency policy.');
     }
 }
@@ -73,7 +74,7 @@ async function checkRuntime(profile, version) {
     const installed = await json(join(profile, 'node_modules', plugin, 'package.json'));
     if (installed.version !== version) throw new Error('QQ profile manifest and installed adapter version disagree.');
     const installedSdk = await json(join(profile, 'node_modules', sdk, 'package.json'));
-    if (!(version === targetVersion ? installedSdk.version === '1.0.5' : ['1.0.4', '1.0.5'].includes(installedSdk.version))) {
+    if (!(version === targetVersion ? installedSdk.version === targetSdkVersion : ['1.0.4', '1.0.5'].includes(installedSdk.version))) {
         throw new Error('Unrecognized QQ SDK version; refusing to guess an upgrade.');
     }
     const peers = join(profile, 'node_modules/@deepseek-ai');
@@ -82,9 +83,9 @@ async function checkRuntime(profile, version) {
         || await realpath(peers) !== '/usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai')) {
         throw new Error('Profile-local DSH core dependencies are unsupported; use the image-owned runtime.');
     }
-    const dist = join(profile, 'node_modules', plugin, version === targetVersion ? 'lib' : 'dist');
+    const dist = join(profile, 'node_modules', plugin, ['0.5.0', '0.5.2'].includes(version) ? 'dist' : 'lib');
     for (const [file, anchor] of [['index.js', 'export async function apply(ctx, config) {'],
-        ['gateway/bootstrap.js', 'export async function bootstrapGateway(ctx, agents, config, logger) {'],
+        ['gateway/bootstrap.js', version === targetVersion ? 'export async function bootstrapGateway(' : 'export async function bootstrapGateway(ctx, agents, config, logger) {'],
         ['transport/inbound.js', 'export async function handleInbound(']]) {
         await regular(join(dist, file));
         if ((await readFile(join(dist, file), 'utf8')).split(anchor).length !== 2) throw new Error('Unrecognized QQ adapter source layout.');

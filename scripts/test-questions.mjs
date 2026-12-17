@@ -12,7 +12,7 @@ catch (error) { if (error.code !== 'EEXIST') throw error; }
 const { Context } = await import(`${dshRoot}cordis/lib/index.js`);
 const { default: SystemPrompt } = await import(`${dshRoot}dsh-system-prompt/lib/index.js`);
 const { default: ToolRuntime } = await import(`${dshRoot}dsh-tools/lib/index.js`);
-const NativeToolExecutor = await import(`${dshRoot}dsh-tool-executor-native/lib/index.js`);
+const NativeToolExecutor = await import(`${dshRoot}dsh-tool-registry-native/lib/index.js`);
 const defaultsRoot = process.env.QQBOT_NATIVE_DEFAULTS_ROOT ?? '/opt/qqbot-defaults';
 const questionModule = process.env.QQBOT_QUESTIONS_MODULE ?? `${defaultsRoot}/qqbot-questions.mjs`;
 const { QQ_QUESTION_TOOL, questionToolSchema, validateQuestionToolCall, QuestionChannel, registerQuestionTool } = await import(questionModule);
@@ -69,6 +69,7 @@ class FixedHarnessUserQuestionService {
 async function questionHarness(t, { sender, timeoutMs = 300_000, requireMention = true, originalRequests } = {}) {
     const ctx = new Context();
     t.after(() => ctx.fiber.dispose());
+    ctx.provide('sessionProjections', { register: async () => ({ stateOf: () => undefined }) });
     await ctx.plugin(SystemPrompt, {});
     await ctx.plugin(ToolRuntime);
     await ctx.plugin(NativeToolExecutor);

@@ -17,5 +17,7 @@ scripts/*
 !scripts/enforce-chat-only.mjs
 !scripts/enforce-web-search.mjs
 !scripts/enforce-model-tools.mjs
+!scripts/vendor/
+!scripts/vendor/**
 .workbuddy/
 /third_party

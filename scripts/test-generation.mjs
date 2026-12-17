@@ -40,7 +40,7 @@ catch (error) {
 const { Context } = await import(`${dshRoot}cordis/lib/index.js`);
 const { default: SystemPrompt } = await import(`${dshRoot}dsh-system-prompt/lib/index.js`);
 const { default: ToolRuntime } = await import(`${dshRoot}dsh-tools/lib/index.js`);
-const NativeToolExecutor = await import(`${dshRoot}dsh-tool-executor-native/lib/index.js`);
+const NativeToolExecutor = await import(`${dshRoot}dsh-tool-registry-native/lib/index.js`);
 
 const png = createPngFixture();
 const execute = promisify(execFile);
@@ -95,6 +95,7 @@ function makeGenerationRequest(ownerId, targetId, msgId) {
 async function nativeGenerationRuntime(t, options) {
     const ctx = new Context();
     t.after(() => ctx.fiber.dispose());
+    ctx.provide('sessionProjections', { register: async () => ({ stateOf: () => undefined }) });
     await ctx.plugin(SystemPrompt, {});
     await ctx.plugin(ToolRuntime);
     await ctx.plugin(NativeToolExecutor);

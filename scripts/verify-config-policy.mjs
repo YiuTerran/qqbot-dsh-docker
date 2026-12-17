@@ -8,14 +8,12 @@ function entry(id) {
     return blocks[0].split('\n');
 }
 function field(id, line) { assert.ok(entry(id).includes(line), `${id} must include ${line.trim()}`); }
-for (const id of ['tool-bash', 'tool-fs', 'tool-subagent', 'ptc-runtime', 'web-fetch-http', 'tool-executor-ptc']) field(id, '  disabled: true');
-field('tool-executor-native', '  disabled: false');
-assert.ok(!entry('tools').some(line => /^\s+mode: (native|ptc)\s*$/u.test(line)), 'obsolete tool mode remained');
+for (const id of ['tool-bash', 'tool-fs', 'tool-subagent', 'tool-subagent-fork', 'tool-subagent-control', 'tool-workflow', 'agent-team', 'tool-agent-team', 'subagent-spawn-in-process', 'subagent-fork-in-process', 'ptc-runtime', 'web-fetch-http', 'tool-registry-ptc']) field(id, '  disabled: true');
+field('tool-registry-native', '  disabled: false');
 for (const line of ['    searchProvider: deepseek-official', '    fetchProvider: qqbot-pages']) field('web', line);
 for (const line of ['    searchMaxResults: 8', '    searchMaxQueries: 4', '    searchTimeoutMs: 60000', '    fetch: true']) field('tool-web', line);
 field('web-search-deepseek', '    maxUses: 0');
-field('agent-loop', '    agents: []');
-for (const line of ['    appId: __FROM_ENV__', '    appSecret: __FROM_ENV__', '    sendPresentedFiles: false']) {
+for (const line of ['    appId: __FROM_ENV__', '    appSecret: __FROM_ENV__', '      commandMode: allowlist', '      externalTurns: off', '      sendPresentedFiles: false']) {
     assert.equal(entry('im-qqbot').filter(value => value === line).length, 1, `immutable QQ config must contain ${line.trim()} exactly once`);
 }
 console.log('Final native executor and chat-only configuration verified');
